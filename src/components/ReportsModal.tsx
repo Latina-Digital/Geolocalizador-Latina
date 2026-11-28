@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { AgentRealTimeState, DailyReportSummary, SuspiciousAlert } from '../types';
 import { generateDailyPDFReport } from '../services/pdfReportGenerator';
+import {
+  formatVisitActivitiesLabel,
+  getVisitActivitiesList,
+  getVisitCombinedAmountUsd,
+} from '../services/routeActivityEngine';
 import { FileText, Download, CheckCircle2, TrendingUp, Calendar, Clock, DollarSign, MapPin } from 'lucide-react';
 
 interface ReportsModalProps {
@@ -31,8 +36,10 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
 
   agentState.visits.forEach(v => {
     if (v.status === 'completada') {
-      if (v.orderAmount) totalSales += v.orderAmount;
-      if (v.collectedAmount) totalCollected += v.collectedAmount;
+      const saleAmt = v.venta?.monto ?? v.orderAmount ?? 0;
+      const collAmt = v.cobranza?.montoCobrado ?? v.collectedAmount ?? 0;
+      if (saleAmt) totalSales += saleAmt;
+      if (collAmt) totalCollected += collAmt;
       totalVisitMinutes += (v.durationMinutes || 25);
       totalTravelMinutes += (v.travelMinutesFromPrevious || 15);
     }
@@ -58,9 +65,9 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
     completedVisits,
     visitCompliancePercent: compliancePercent,
     totalSalesOrders: totalSales,
-    totalSalesCount: agentState.visits.filter(v => v.activityType === 'VENTA').length,
+    totalSalesCount: agentState.visits.filter(v => getVisitActivitiesList(v).includes('VENTA')).length,
     totalCollectionsAmount: totalCollected,
-    totalCollectionsCount: agentState.visits.filter(v => v.activityType === 'COBRANZA').length,
+    totalCollectionsCount: agentState.visits.filter(v => getVisitActivitiesList(v).includes('COBRANZA')).length,
     evidencesCount: agentState.visits.filter(v => !!v.evidenceUrl).length,
     efficiencyScore: 90,
     alertsTriggered: agentAlerts.length,
@@ -179,7 +186,9 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-medium">
                   {agentState.visits.map((vis, i) => {
-                    const amountVal = vis.orderAmount || vis.collectedAmount || 0;
+                    const amountVal = getVisitCombinedAmountUsd(vis);
+                    const actList = getVisitActivitiesList(vis);
+                    const actLabel = formatVisitActivitiesLabel(vis);
                     return (
                       <tr key={vis.id} className="hover:bg-slate-900/50">
                         <td className="py-2.5 px-2 text-slate-500">{i + 1}</td>
@@ -188,13 +197,18 @@ export const ReportsModal: React.FC<ReportsModalProps> = ({
                           <div className="text-[11px] text-slate-400">{vis.address}</div>
                         </td>
                         <td className="py-2.5 px-2">
-                          {vis.activityType === 'VENTA' ? (
-                            <span className="text-emerald-400 font-semibold">
-                              🛒 Venta (Fact #{vis.invoiceOrReceiptNumber || 'S/N'})
-                            </span>
-                          ) : vis.activityType === 'COBRANZA' ? (
-                            <span className="text-purple-400 font-semibold">
-                              💵 Cobranza (Rec #{vis.invoiceOrReceiptNumber || 'S/N'})
+                          {vis.status === 'completada' || actList.length > 0 ? (
+                            <span className={`font-semibold ${
+                              actList.length > 1
+                                ? 'text-amber-300'
+                                : actList.includes('COBRANZA')
+                                ? 'text-purple-400'
+                                : actList.includes('VISITA')
+                                ? 'text-sky-400'
+                                : 'text-emerald-400'
+                            }`}>
+                              {actLabel}
+                              {vis.invoiceOrReceiptNumber ? ` (${vis.invoiceOrReceiptNumber})` : ''}
                             </span>
                           ) : (
                             <span className="text-slate-500">Pendiente</span>

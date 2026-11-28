@@ -8,10 +8,7 @@
  */
 
 import React from 'react';
-import {
-  GpsFraudAlertRecord,
-  canUserAccessGpsFraudAlerts,
-} from '../services/geoIntegrityGuard';
+import { GpsFraudAlertRecord } from '../services/geoIntegrityGuard';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import {
   ShieldAlert,
@@ -37,6 +34,7 @@ export const GpsAntiFraudModal: React.FC<GpsAntiFraudModalProps> = ({
 }) => {
   const {
     user,
+    activePermissions,
     gpsFraudAlerts,
     urgentFraudPopup,
     dismissUrgentFraudPopup,
@@ -46,8 +44,8 @@ export const GpsAntiFraudModal: React.FC<GpsAntiFraudModalProps> = ({
     triggerSimulatedGpsFraudHeuristic,
   } = useGeoLatinaSystem();
 
-  // REGLA ESTRICTA DE JERARQUÍA: El EJECUTIVO_VENTAS (Nivel 1) NO puede ver, borrar ni desactivar este sistema.
-  if (!user || !canUserAccessGpsFraudAlerts(user.rol)) {
+  // REGLA ESTRICTA DE PERMISOS: Solo visible si el perfil activo tiene habilitado verAlertasGpsAntifraude.
+  if (!user || !activePermissions.verAlertasGpsAntifraude) {
     return null;
   }
 

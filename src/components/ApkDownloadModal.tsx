@@ -2,244 +2,128 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Módulo 4A: Centro Corporativo de Descarga Móvil (.APK Android) y Modo Nativo PWA
- * Incluye descarga directa de GEOLATINA_IndustrialLatina.apk, código QR dinámico en SVG,
- * guía rápida de instalación en 3 pasos para Android e instalador nativo PWA (beforeinstallprompt).
+ * Modal "Instalar GEO LATINA en Android"
+ * - Opción 1 (Recomendada): Instalación Directa PWA (beforeinstallprompt + guía visual de 2 pasos para Chrome/iframe).
+ * - Opción 2: Descarga de .APK Corporativo Firmado únicamente desde `config.officialApkUrl` (sin archivos ficticios ni Blobs).
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { LatinaSysConfig } from '../services/latinaApiEngine';
 import {
-  LatinaSysConfig,
-  downloadAndroidCapacitorPackage,
-} from '../services/latinaApiEngine';
+  usePWAInstall,
+  validateOfficialApkUrl,
+} from '../services/pwaInstallService';
 import {
+  AlertCircle,
+  Check,
   CheckCircle2,
-  Code2,
+  Copy,
   Download,
   ExternalLink,
-  MapPin,
-  QrCode,
+  Info,
+  Settings,
   ShieldCheck,
   Smartphone,
   Sparkles,
   X,
-  Zap,
 } from 'lucide-react';
 
-interface BeforeInstallPromptEvent extends Event {
-  readonly platforms: string[];
-  readonly userChoice: Promise<{
-    outcome: 'accepted' | 'dismissed';
-    platform: string;
-  }>;
-  prompt(): Promise<void>;
-}
-
-let deferredGlobalPwaPrompt: BeforeInstallPromptEvent | null = null;
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    deferredGlobalPwaPrompt = e as BeforeInstallPromptEvent;
-  });
-}
-
-export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
-    deferredGlobalPwaPrompt
-  );
-  const [isInstalled, setIsInstalled] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return (
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as any).standalone === true
-    );
-  });
-  const [isIOS] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return /iPad|iPhone|iPod/.test(navigator.userAgent) && !(window as any).MSStream;
-  });
-
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      deferredGlobalPwaPrompt = e as BeforeInstallPromptEvent;
-      setDeferredPrompt(e as BeforeInstallPromptEvent);
-    };
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      deferredGlobalPwaPrompt = null;
-      setDeferredPrompt(null);
-    };
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-    return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, []);
-
-  const promptInstall = async (): Promise<'accepted' | 'dismissed' | 'fallback'> => {
-    if (!deferredPrompt) return 'fallback';
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === 'accepted') {
-      deferredGlobalPwaPrompt = null;
-      setDeferredPrompt(null);
-    }
-    return outcome;
-  };
-
-  return {
-    isInstallable: Boolean(deferredPrompt),
-    isInstalled,
-    isIOS,
-    promptInstall,
-  };
-}
-
-/**
- * Generador determinista de matriz QR visual en SVG (25x25 con patrones de posición oficiales)
- * codificando el texto/URL del paquete .APK para escaneo con cámara móvil.
- */
-function buildDeterministicQrMatrix(payload: string): boolean[][] {
-  const size = 25;
-  const grid: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
-  const reserved: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
-
-  const placeFinder = (rowOffset: number, colOffset: number) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = rowOffset + r;
-        const cc = colOffset + c;
-        if (rr < 0 || rr >= size || cc < 0 || cc >= size) continue;
-        reserved[rr][cc] = true;
-        const isBorder = r === 0 || r === 6 || c === 0 || c === 6;
-        const isInner = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        const isSeparator = r === -1 || r === 7 || c === -1 || c === 7;
-        grid[rr][cc] = !isSeparator && (isBorder || isInner);
-      }
-    }
-  };
-
-  placeFinder(0, 0);
-  placeFinder(0, size - 7);
-  placeFinder(size - 7, 0);
-
-  // Timing patterns
-  for (let i = 8; i < size - 8; i++) {
-    reserved[6][i] = true;
-    grid[6][i] = i % 2 === 0;
-    reserved[i][6] = true;
-    grid[i][6] = i % 2 === 0;
-  }
-
-  // Alignment pattern at (16, 16)
-  for (let r = 16; r <= 20; r++) {
-    for (let c = 16; c <= 20; c++) {
-      reserved[r][c] = true;
-      const isEdge = r === 16 || r === 20 || c === 16 || c === 20;
-      const isCenter = r === 18 && c === 18;
-      grid[r][c] = isEdge || isCenter;
-    }
-  }
-
-  // Hash-derived bit stream from payload bytes
-  const bytes: number[] = [];
-  for (let i = 0; i < payload.length; i++) {
-    bytes.push(payload.charCodeAt(i));
-  }
-  if (bytes.length === 0) bytes.push(71, 69, 79);
-
-  let bitIdx = 0;
-  let seed = 2166136261;
-  for (const b of bytes) {
-    seed ^= b;
-    seed = Math.imul(seed, 16777619);
-  }
-
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      if (reserved[r][c]) continue;
-      const byteVal = bytes[bitIdx % bytes.length];
-      const bitShift = bitIdx % 8;
-      const mix = ((byteVal >> bitShift) ^ ((seed >> (bitIdx % 16)) & 1) ^ ((r * 31 + c * 17) & 1)) & 1;
-      grid[r][c] = mix === 1;
-      bitIdx++;
-    }
-  }
-
-  return grid;
-}
+export { usePWAInstall };
 
 interface ApkDownloadModalProps {
   isOpen: boolean;
   onClose: () => void;
   config: LatinaSysConfig;
   canExportCapacitorBundle?: boolean;
+  isSuperAdminXbriones?: boolean;
+  onOpenApkConfig?: () => void;
 }
 
 export const ApkDownloadModal: React.FC<ApkDownloadModalProps> = ({
   isOpen,
   onClose,
   config,
-  canExportCapacitorBundle = false,
+  isSuperAdminXbriones = false,
+  onOpenApkConfig,
 }) => {
-  const { isInstallable, isInstalled, isIOS, promptInstall } = usePWAInstall();
-  const [pwaFeedback, setPwaFeedback] = useState<string | null>(null);
-  const [apkDownloadStarted, setApkDownloadStarted] = useState<boolean>(false);
+  const { isInstallable, isInstalled, isIOS, isInIframe, promptInstall } = usePWAInstall();
+  const [installStatus, setInstallStatus] = useState<'idle' | 'accepted' | 'dismissed' | 'guide'>(
+    'idle'
+  );
+  const [copiedUrl, setCopiedUrl] = useState<boolean>(false);
+  const [apkDownloadInitiated, setApkDownloadInitiated] = useState<boolean>(false);
 
-  const resolvedApkUrl = useMemo(() => {
-    const raw = (config.apkDownloadUrl || '/descargas/GEOLATINA_IndustrialLatina.apk').trim();
-    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
-    if (typeof window !== 'undefined') {
-      return `${window.location.origin}${raw.startsWith('/') ? '' : '/'}${raw}`;
-    }
-    return raw;
-  }, [config.apkDownloadUrl]);
+  const apkValidation = useMemo(
+    () => validateOfficialApkUrl(config.officialApkUrl),
+    [config.officialApkUrl]
+  );
 
-  const qrMatrix = useMemo(() => buildDeterministicQrMatrix(resolvedApkUrl), [resolvedApkUrl]);
+  const currentAppUrl = useMemo(() => {
+    if (typeof window === 'undefined') return 'https://geolatina.ai.studio/';
+    return window.location.origin;
+  }, []);
 
   if (!isOpen) return null;
 
-  const handleInstallPwaClick = async () => {
-    const result = await promptInstall();
-    if (result === 'accepted') {
-      setPwaFeedback(
-        '¡Instalación PWA confirmada! GEOLATINA se agregó a su Pantalla de Inicio en modo pantalla completa.'
-      );
-    } else if (result === 'fallback') {
-      if (isIOS) {
-        setPwaFeedback(
-          'En iPhone/iPad: toca el botón "Compartir" de Safari y selecciona "Agregar a la pantalla de inicio".'
-        );
+  const handleDirectInstallClick = async () => {
+    if (isInstalled) return;
+    if (isInstallable) {
+      const outcome = await promptInstall();
+      if (outcome === 'accepted') {
+        setInstallStatus('accepted');
+      } else if (outcome === 'dismissed') {
+        setInstallStatus('dismissed');
       } else {
-        setPwaFeedback(
-          'Modo PWA listo (manifest.json + Service Worker activos). Usa el ícono "Instalar aplicación" en la barra de direcciones de Chrome/Edge o descarga el archivo .APK directo arriba.'
-        );
+        setInstallStatus('guide');
       }
+      return;
+    }
+    setInstallStatus('guide');
+  };
+
+  const handleCopyUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(currentAppUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2500);
+    } catch {
+      // Fallback silencioso si el portapapeles está restringido en iframe
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 2500);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[9999] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="w-full max-w-4xl bg-slate-900 border border-slate-700/90 rounded-2xl shadow-2xl overflow-hidden text-slate-100 my-auto">
-        {/* Cabecera Corporativa */}
-        <div className="bg-gradient-to-r from-[#0A2540] via-[#0f3156] to-slate-900 px-4 sm:px-6 py-4 border-b border-slate-700/80 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-400/50 flex items-center justify-center text-amber-400 shadow-inner shrink-0">
-              <Smartphone className="w-6 h-6" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base sm:text-lg font-black uppercase tracking-wide text-white">
-                  📲 Centro de Descarga App Móvil GEOLATINA (.APK & PWA)
+    <div
+      className="fixed inset-0 z-[9999] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="android-install-modal-title"
+      data-testid="android-install-modal"
+    >
+      <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 my-auto">
+        {/* Cabecera limpia corporativa */}
+        <div className="bg-[#0F172A] px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 border-b border-slate-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <img
+              src="/pwa-192x192.png"
+              alt="Logo GEO LATINA"
+              className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl border border-amber-400/40 shadow-md shrink-0 bg-[#0F172A] object-cover"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <h2
+                  id="android-install-modal-title"
+                  className="text-[15px] sm:text-lg font-extrabold text-white tracking-tight leading-snug"
+                >
+                  Instalar GEO LATINA en Android
                 </h2>
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-black">
-                  Versión {config.apkVersion || 'v2.4.0'}
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[11px] font-bold shrink-0">
+                  {config.apkVersion || 'v2.4.0'}
                 </span>
               </div>
-              <p className="text-xs text-slate-300">
-                Industrial Latina S.A. · Paquete instalable Android con GPS de Alta Precisión y Modo Nativo Pantalla Completa
+              <p className="text-[11px] sm:text-xs text-slate-300 leading-tight mt-0.5">
+                Industrial Latina S.A. · Aplicación móvil a pantalla completa con GPS activo
               </p>
             </div>
           </div>
@@ -247,226 +131,322 @@ export const ApkDownloadModal: React.FC<ApkDownloadModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar centro de descarga APK"
-            className="p-2 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+            aria-label="Cerrar modal de instalación Android"
+            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Cuerpo Principal en Grid Responsivo */}
-        <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Columna Izquierda (7 cols): Botón Directo .APK + Guía Rápida de 3 Pasos + Opción PWA */}
-          <div className="lg:col-span-7 flex flex-col justify-between gap-4">
-            {/* 1. Botón de Descarga Directa .APK */}
-            <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/50 via-slate-950 to-slate-900 border border-emerald-500/40 flex flex-col gap-3 shadow-lg">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <span className="text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                    INSTALADOR OFICIAL ANDROID (.APK)
-                  </span>
-                  <h3 className="text-sm sm:text-base font-black text-white mt-1.5">
-                    Paquete Corporativo GEOLATINA ({config.apkVersion || 'v2.4.0'})
-                  </h3>
+        {/* Cuerpo: Dos opciones claras */}
+        <div className="p-4 sm:p-5 space-y-3.5 bg-slate-50/70 dark:bg-slate-950/60 max-h-[82vh] overflow-y-auto">
+          {/* =================================================================
+              OPCIÓN 1 (RECOMENDADA — INSTALACIÓN DIRECTA PWA)
+             ================================================================= */}
+          <section
+            aria-label="Opción 1: Instalación Directa"
+            className="bg-white dark:bg-slate-900 border-2 border-emerald-500/50 dark:border-emerald-500/40 rounded-2xl p-4 shadow-sm space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/50 px-2.5 py-0.5 rounded-md">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>Opción 1 · Recomendada — Instalación Directa</span>
                 </div>
-                <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  App Instalable en Pantalla de Inicio (Sin barra de navegador)
+                </h3>
               </div>
 
-              <p className="text-xs text-slate-300 leading-relaxed">
-                {config.apkReleaseNotes ||
-                  'Incluye Geocerca Anti-Fraude GPS (ACCESS_FINE_LOCATION), Cartera 12M por Subgrupo, Cobranzas y caché offline LatinaWebApi.'}
-              </p>
+              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                {isInstalled
+                  ? 'Ya instalada'
+                  : isInstallable
+                  ? 'Instalador listo'
+                  : 'Vía Google Chrome'}
+              </span>
+            </div>
 
-              {/* Enlace directo con atributo download="GEOLATINA_IndustrialLatina.apk" */}
-              <a
-                href={config.apkDownloadUrl || '/descargas/GEOLATINA_IndustrialLatina.apk'}
-                download="GEOLATINA_IndustrialLatina.apk"
-                onClick={() => setApkDownloadStarted(true)}
-                className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm shadow-xl flex items-center justify-center gap-2 transition-all cursor-pointer text-center"
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Instala <strong>GEO LATINA</strong> directamente en tu celular Android con ícono oficial de Industrial Latina, apertura instantánea a pantalla completa y actualizaciones automáticas sin descargar paquetes manualmente.
+            </p>
+
+            {/* Botón Principal o Confirmación Única */}
+            {installStatus === 'accepted' ? (
+              <div
+                role="status"
+                data-testid="pwa-already-installed-banner"
+                className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-semibold"
               >
-                <Download className="w-5 h-5 shrink-0" />
-                <span>⬇️ Descargar GEOLATINA_v2.apk (Android)</span>
-              </a>
-
-              {apkDownloadStarted && (
-                <div className="flex items-center gap-2 text-xs font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 rounded-lg px-3 py-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                  <span>
-                    Descarga de <strong>GEOLATINA_IndustrialLatina.apk</strong> iniciada. Ábrelo desde tu barra de notificaciones de Android.
-                  </span>
-                </div>
-              )}
-
-              <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-                <span className="truncate max-w-full font-mono text-[10px] text-slate-400">
-                  Origen: {config.apkDownloadUrl || '/descargas/GEOLATINA_IndustrialLatina.apk'}
-                </span>
-                <span className="text-amber-300 font-bold shrink-0">Android 8.0+ (ARM64)</span>
-              </div>
-            </div>
-
-            {/* 3. Guía Visual Rápida de Instalación en 3 Pasos para Android */}
-            <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 flex flex-col gap-2.5">
-              <h4 className="text-xs font-black uppercase tracking-wider text-amber-400">
-                📋 Guía Rápida de Instalación en 3 Pasos (Android)
-              </h4>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-col gap-1">
-                  <span className="text-[10px] font-black text-emerald-400 uppercase">
-                    Paso 1
-                  </span>
-                  <div className="text-xs font-bold text-white">1. Descargar el archivo .APK</div>
-                  <p className="text-[11px] text-slate-400">
-                    Pulsa el botón verde o escanea el código QR con la cámara de tu teléfono.
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-col gap-1">
-                  <span className="text-[10px] font-black text-amber-400 uppercase">
-                    Paso 2
-                  </span>
-                  <div className="text-xs font-bold text-white">
-                    2. Autorizar instalación de origen corporativo
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Confirma el permiso de instalación desde el navegador corporativo Industrial Latina.
-                  </p>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex flex-col gap-1">
-                  <span className="text-[10px] font-black text-sky-400 uppercase">
-                    Paso 3
-                  </span>
-                  <div className="text-xs font-bold text-white">
-                    3. Abrir GEOLATINA con GPS de alta precisión activo
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Inicia sesión con tu usuario SYSPRO y activa la ubicación exacta para rutas y visitas.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 4. Opción Alternativa: Instalar WebApp Directa en Pantalla de Inicio (PWA) */}
-            <div className="p-3.5 rounded-xl bg-sky-950/25 border border-sky-500/40 flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
-                  <span className="text-xs font-black uppercase text-sky-200">
-                    Modo Alternativo Instantáneo (PWA Standalone)
-                  </span>
-                </div>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">
-                  {isInstalled
-                    ? '✓ PWA Instalada'
-                    : isInstallable
-                    ? 'Listo para Instalar'
-                    : 'Manifest + SW Activos'}
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  Instalación confirmada. Busca el ícono de <strong>GEO LATINA</strong> en la pantalla de inicio de tu Android.
                 </span>
               </div>
-
+            ) : isInstalled ? (
+              <div
+                data-testid="pwa-already-installed-banner"
+                className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-semibold"
+              >
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>GEO LATINA ya está instalada y ejecutándose en modo aplicación.</span>
+              </div>
+            ) : (
               <button
                 type="button"
-                onClick={handleInstallPwaClick}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white font-black text-xs shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer"
+                data-testid="pwa-direct-install-btn"
+                onClick={handleDirectInstallClick}
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-bold text-sm shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <Zap className="w-4 h-4 shrink-0 text-amber-300" />
-                <span>⚡ Instalar WebApp Directa en Pantalla de Inicio (PWA)</span>
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>Instalar App en este Android</span>
               </button>
+            )}
 
-              {pwaFeedback && (
-                <div className="text-[11px] text-sky-200 bg-slate-950/80 border border-sky-500/40 rounded-lg p-2">
-                  {pwaFeedback}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Columna Derecha (5 cols): Código QR Dinámico + Paquete WebView/Capacitor para TIC */}
-          <div className="lg:col-span-5 flex flex-col justify-between gap-4">
-            {/* 2. Código QR Dinámico generado en pantalla */}
-            <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col items-center text-center gap-3 shadow-inner">
-              <div className="flex items-center gap-1.5 text-amber-400 text-xs font-black uppercase">
-                <QrCode className="w-4 h-4" />
-                <span>Escaneo Rápido con Cámara Móvil</span>
-              </div>
-
-              <div className="p-3 bg-white rounded-xl shadow-lg border-4 border-amber-400/80">
-                <svg
-                  viewBox="0 0 25 25"
-                  className="w-40 h-40 sm:w-44 sm:h-44"
-                  shapeRendering="crispEdges"
-                  role="img"
-                  aria-label="Código QR para descargar GEOLATINA APK"
-                >
-                  <rect width="25" height="25" fill="#FFFFFF" />
-                  {qrMatrix.map((row, rIdx) =>
-                    row.map((cell, cIdx) =>
-                      cell ? (
-                        <rect
-                          key={`${rIdx}-${cIdx}`}
-                          x={cIdx}
-                          y={rIdx}
-                          width={1}
-                          height={1}
-                          fill="#0A2540"
-                        />
-                      ) : null
-                    )
-                  )}
-                </svg>
-              </div>
-
-              <div className="space-y-1">
-                <div className="text-xs font-black text-white">
-                  Apunta la cámara de tu Smartphone Android
-                </div>
-                <p className="text-[11px] text-slate-400">
-                  Enlaza directamente a <strong className="text-emerald-400">GEOLATINA_IndustrialLatina.apk</strong> ({config.apkVersion || 'v2.4.0'})
-                </p>
-              </div>
-
-              <div className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-left text-[11px] space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Permisos Nativos:</span>
-                  <strong className="text-emerald-400 flex items-center gap-1">
-                    <MapPin className="w-3 h-3" /> ACCESS_FINE_LOCATION + INTERNET
-                  </strong>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Servidor Destino:</span>
-                  <strong className="text-sky-300 font-mono text-[10px]">
-                    {config.apkTargetWebUrl || 'https://geolatina.ai.studio/'}
-                  </strong>
-                </div>
-              </div>
-            </div>
-
-            {/* Botón opcional para TIC / Sistemas: Descargar Paquete de Configuración Android (WebView / Capacitor) */}
-            {canExportCapacitorBundle && (
-              <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 flex flex-col gap-2">
-                <div className="text-xs font-black text-amber-300 flex items-center gap-1.5">
-                  <Code2 className="w-4 h-4 shrink-0" />
-                  <span>Herramienta TIC / Sistemas (Android Studio)</span>
-                </div>
-                <p className="text-[11px] text-slate-300">
-                  Exporta <code className="text-amber-300">capacitor.config.json</code>,{' '}
-                  <code className="text-amber-300">AndroidManifest.xml</code> y{' '}
-                  <code className="text-amber-300">MainActivity.java</code> listos para compilar el APK.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => downloadAndroidCapacitorPackage(config)}
-                  className="w-full py-2 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  <span>🛠️ Descargar Paquete de Configuración Android (WebView / Capacitor)</span>
-                </button>
+            {installStatus === 'dismissed' && (
+              <div
+                role="status"
+                className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3.5 py-2"
+              >
+                <Info className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>
+                  Instalación cancelada. Puedes volver a tocar <strong>Instalar App en este Android</strong> cuando gustes.
+                </span>
               </div>
             )}
-          </div>
+
+            {/* Guía visual simple de 2 pasos cuando beforeinstallprompt no está disponible (iframe / otro navegador) */}
+            {!isInstalled && (!isInstallable || installStatus === 'guide') && (
+              <div
+                data-testid="pwa-two-step-guide"
+                className={`rounded-xl border p-3.5 space-y-3 transition-colors ${
+                  installStatus === 'guide'
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700'
+                    : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                    {isInIframe
+                      ? 'Vista previa detectada — Instala en 2 pasos desde Google Chrome:'
+                      : isIOS
+                      ? 'En iPhone / iPad (Safari):'
+                      : 'Si el instalador automático no se abrió, sigue estos 2 pasos:'}
+                  </span>
+                </div>
+
+                {isIOS ? (
+                  <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <li className="flex items-start gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#0F172A] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                        1
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-300">
+                        Abre esta dirección en <strong>Safari</strong> y toca el botón <strong>Compartir</strong>.
+                      </span>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#0F172A] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                        2
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-300">
+                        Selecciona <strong>Agregar a pantalla de inicio</strong> y confirma <strong>GEO LATINA</strong>.
+                      </span>
+                    </li>
+                  </ol>
+                ) : (
+                  <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <li className="flex items-start gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#0F172A] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                        1
+                      </span>
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold text-slate-900 dark:text-white">
+                          Abre esta URL en Google Chrome
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Usa Google Chrome en tu celular Android fuera de la vista previa.
+                        </p>
+                      </div>
+                    </li>
+                    <li className="flex items-start gap-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-2.5">
+                      <span className="w-5 h-5 rounded-full bg-[#0F172A] text-white font-bold text-[11px] flex items-center justify-center shrink-0">
+                        2
+                      </span>
+                      <div className="space-y-1 min-w-0">
+                        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1 flex-wrap">
+                          <span>Toca el menú</span>
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-[11px] leading-none">
+                            ⋮
+                          </span>
+                          <span>→ Instalar aplicación</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Confirma «Instalar» para agregar GEO LATINA en pantalla completa.
+                        </p>
+                      </div>
+                    </li>
+                  </ol>
+                )}
+
+                {/* Barra compacta para copiar URL actual */}
+                <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5">
+                  <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate">
+                    {currentAppUrl}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyUrl}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                  >
+                    {copiedUrl ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Copiada</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar URL</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* =================================================================
+              OPCIÓN 2 (DESCARGAR .APK CORPORATIVO FIRMADO)
+             ================================================================= */}
+          <section
+            aria-label="Opción 2: Descargar APK Corporativo Firmado"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-md">
+                  <ShieldCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>Opción 2 · Descargar .APK Corporativo Firmado</span>
+                </div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Instalador Android Firmado desde Servidor Corporativo
+                </h3>
+              </div>
+
+              <span
+                className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg shrink-0 ${
+                  apkValidation.isConfigured
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-700/50'
+                    : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-700/50'
+                }`}
+              >
+                {apkValidation.isConfigured ? 'Publicado en servidor' : 'No publicado aún'}
+              </span>
+            </div>
+
+            {apkValidation.isConfigured ? (
+              <>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Descarga el archivo <strong>.APK firmado</strong> directamente desde el servidor autorizado de Industrial Latina:
+                </p>
+
+                <a
+                  href={apkValidation.validUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={apkValidation.fileName}
+                  data-testid="official-apk-download-link"
+                  onClick={() => setApkDownloadInitiated(true)}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#0F172A] hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>Descargar {apkValidation.fileName}</span>
+                  <ExternalLink className="w-3.5 h-3.5 opacity-75 shrink-0" />
+                </a>
+
+                {apkDownloadInitiated && (
+                  <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      Descarga solicitada desde el servidor corporativo. Abre el archivo desde la barra de notificaciones de tu Android.
+                    </span>
+                  </div>
+                )}
+
+                <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 truncate">
+                  URL oficial: {apkValidation.validUrl}
+                </div>
+
+                {/* Guía breve de habilitar "Instalar apps desconocidas" en Android */}
+                <div
+                  data-testid="apk-unknown-sources-guide"
+                  className="rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 p-3 space-y-1"
+                >
+                  <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <Info className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Guía breve: Habilitar «Instalar apps desconocidas» en Android</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                    Si Android solicita permiso al abrir el archivo <strong>.APK</strong>, ve a{' '}
+                    <strong>Ajustes → Seguridad / Aplicaciones → Instalar apps desconocidas</strong>, selecciona tu navegador (ej. <strong>Chrome</strong>) y activa <strong>Permitir desde esta fuente</strong>. Luego vuelve a tocar el archivo descargado para instalar.
+                  </p>
+                </div>
+              </>
+            ) : (
+              <>
+                <div
+                  data-testid="official-apk-unconfigured-notice"
+                  className="rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-700/50 p-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200"
+                >
+                  <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <p className="leading-relaxed">
+                    APK oficial aún no publicado en el servidor. Use la <strong>Instalación Directa</strong> o configure la URL del APK en <strong>Conexiones TIC / API</strong>.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled
+                    data-testid="official-apk-disabled-btn"
+                    className="flex-1 py-2.5 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700 font-semibold text-xs flex items-center justify-center gap-2 whitespace-nowrap cursor-not-allowed"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>Descargar .APK (No disponible)</span>
+                  </button>
+
+                  {isSuperAdminXbriones && onOpenApkConfig && (
+                    <button
+                      type="button"
+                      data-testid="open-apk-tic-config-btn"
+                      onClick={onOpenApkConfig}
+                      className="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5 shrink-0" />
+                      <span>Configurar URL en TIC / API</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+
+        {/* Footer simple */}
+        <div className="px-5 sm:px-6 py-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          <span>Industrial Latina S.A. · GEO LATINA Mobile</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors cursor-pointer"
+          >
+            Cerrar
+          </button>
         </div>
       </div>
     </div>
   );
 };
+
+export const AndroidInstallModal = ApkDownloadModal;

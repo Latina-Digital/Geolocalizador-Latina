@@ -13,9 +13,12 @@ import { ClientVisit, User } from '../types';
 import { canUserAccessGpsFraudAlerts } from '../services/geoIntegrityGuard';
 import {
   classifyVisitMarkerCategory,
-  formatActivityTypeLabel,
   resolveExactStreetAddress,
 } from '../utils/googleMapsRouting';
+import {
+  formatVisitActivitiesLabel,
+  getVisitCombinedAmountUsd,
+} from '../services/routeActivityEngine';
 import {
   X,
   MapPin,
@@ -298,24 +301,62 @@ export const VisitDetailAndStreetViewModal: React.FC<VisitDetailAndStreetViewMod
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">Tipo de Gestión:</span>
+                <span className="text-slate-400 block text-[10px]">Tipo de Gestión / Actividades:</span>
                 <strong className="text-white text-xs">
-                  {formatActivityTypeLabel(visit.activityType)}
+                  {formatVisitActivitiesLabel(visit)}
                 </strong>
               </div>
               <div className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">N° Documento / Pedido / Cotización:</span>
+                <span className="text-slate-400 block text-[10px]">N° Documento / Pedido / Recibo:</span>
                 <strong className="text-amber-300 font-mono text-xs">
-                  {visit.invoiceOrReceiptNumber || 'DOC-LAT-2026-S/N'} ({visit.paymentMethod || 'CREDITO'})
+                  {visit.invoiceOrReceiptNumber || 'Sin comprobante'}
+                  {visit.paymentMethod ? ` (${visit.paymentMethod})` : ''}
                 </strong>
               </div>
               <div className="bg-slate-950/80 p-2.5 rounded-lg border border-slate-800">
-                <span className="text-slate-400 block text-[10px]">Monto de la Operación ($ USD):</span>
+                <span className="text-slate-400 block text-[10px]">Monto Total ($ USD):</span>
                 <strong className="text-emerald-400 font-mono text-sm">
-                  ${transactionAmount.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
+                  ${getVisitCombinedAmountUsd(visit).toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
                 </strong>
               </div>
             </div>
+
+            {(visit.venta || visit.cobranza || visit.visita) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {visit.venta && (
+                  <div className="bg-emerald-950/40 border border-emerald-800/70 rounded-lg p-2.5 text-xs space-y-0.5">
+                    <div className="text-emerald-400 font-bold">
+                      Datos de Venta: ${visit.venta.monto.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
+                    </div>
+                    <div className="text-slate-300 text-[11px]">
+                      Pedido: {visit.venta.numeroPedido || 'S/N'} · {visit.venta.modalidadVenta}
+                    </div>
+                    {visit.venta.observaciones && (
+                      <div className="text-slate-400 text-[11px] italic">"{visit.venta.observaciones}"</div>
+                    )}
+                  </div>
+                )}
+                {visit.cobranza && (
+                  <div className="bg-purple-950/40 border border-purple-800/70 rounded-lg p-2.5 text-xs space-y-0.5">
+                    <div className="text-purple-300 font-bold">
+                      Datos de Cobranza: ${visit.cobranza.montoCobrado.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
+                    </div>
+                    <div className="text-slate-300 text-[11px]">
+                      Recibo: {visit.cobranza.numeroRecibo || 'S/N'} · {visit.cobranza.metodoPago}
+                    </div>
+                    {visit.cobranza.observaciones && (
+                      <div className="text-slate-400 text-[11px] italic">"{visit.cobranza.observaciones}"</div>
+                    )}
+                  </div>
+                )}
+                {visit.visita?.comentario && (
+                  <div className="sm:col-span-2 bg-sky-950/40 border border-sky-800/70 rounded-lg p-2.5 text-xs space-y-0.5">
+                    <div className="text-sky-300 font-bold">Comentario de Visita</div>
+                    <div className="text-slate-200 text-[11px]">{visit.visita.comentario}</div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="bg-slate-950/70 p-3 rounded-lg border border-slate-800 space-y-1.5">
               <div>

@@ -200,11 +200,45 @@ export interface ClientPortfolioRecord {
 
 export type CollectionManagementStatus =
   | 'Contactado - Promesa de Pago'
+  | 'Pago Parcial / Abono'
+  | 'Cobro Total / Cancelado'
   | 'Abono Parcial Recibido'
   | 'Pago Total / Transferencia'
   | 'Pendiente de Retención'
   | 'En trámite de Nota de Crédito (NC)'
   | 'Cliente solicita prórroga';
+
+export type CollectionPaymentMethod = 'EFECTIVO' | 'TRANSFERENCIA' | 'CHEQUE';
+
+export type CollectionCheckType = 'AL_DIA' | 'POSFECHADO';
+
+export function isActualPaymentCollectionStatus(status: CollectionManagementStatus): boolean {
+  return (
+    status === 'Pago Parcial / Abono' ||
+    status === 'Cobro Total / Cancelado' ||
+    status === 'Abono Parcial Recibido' ||
+    status === 'Pago Total / Transferencia'
+  );
+}
+
+export interface RegisterInvoiceFollowUpParams {
+  invoiceId: string;
+  status: CollectionManagementStatus;
+  promiseDate: string;
+  reminderTime: string;
+  receiptNumber: string;
+  committedOrPaidAmountUsd: number;
+  notes: string;
+  paymentMethod?: CollectionPaymentMethod;
+  bankName?: string;
+  checkNumber?: string;
+  checkDate?: string;
+  checkType?: CollectionCheckType;
+  isActualPayment?: boolean;
+  officialReceiptCode?: string;
+  clientCode?: string;
+  clientAddress?: string;
+}
 
 export interface CollectionFollowUpEntry {
   id: string;
@@ -218,6 +252,18 @@ export interface CollectionFollowUpEntry {
   registeredBy: string;
   registeredRole: string;
   createdAt: string;
+  paymentMethod?: CollectionPaymentMethod;
+  bankName?: string;
+  checkNumber?: string;
+  checkDate?: string;
+  checkType?: CollectionCheckType;
+  isActualPayment?: boolean;
+  officialReceiptCode?: string;
+  previousAppliedCreditsUsd?: number;
+  previousPendingBalanceUsd?: number;
+  newPendingBalanceUsd?: number;
+  clientCode?: string;
+  clientAddress?: string;
 }
 
 export interface ReceivableInvoiceRecord {
@@ -2124,14 +2170,7 @@ export function sortReceivableInvoices(
  */
 export function applyInvoiceFollowUpToCollection(
   invoices: ReceivableInvoiceRecord[],
-  params: {
-    invoiceId: string;
-    status: CollectionManagementStatus;
-    promiseDate: string;
-    reminderTime: string;
-    receiptNumber: string;
-    committedOrPaidAmountUsd: number;
-    notes: string;
+  params: RegisterInvoiceFollowUpParams & {
     registeredBy: string;
     registeredRole: string;
   }
@@ -2140,19 +2179,41 @@ export function applyInvoiceFollowUpToCollection(
   createdFollowUp: CollectionFollowUpEntry;
   targetInvoice: ReceivableInvoiceRecord | null;
 } {
-  const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 16);
-  const createdFollowUp: CollectionFollowUpEntry = {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const nowStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(
+    now.getHours()
+  )}:${pad(now.getMinutes())}`;
+
+  const rawAmount = Math.max(0, Number(params.committedOrPaidAmountUsd) || 0);
+  const isTotalStatus =
+    params.status === 'Pago Total / Transferencia' || params.status === 'Cobro Total / Cancelado';
+  const isPartialStatus =
+    params.status === 'Abono Parcial Recibido' || params.status === 'Pago Parcial / Abono';
+  const shouldDeductBalance =
+    params.isActualPayment === true || isTotalStatus || isPartialStatus;
+
+  let createdFollowUp: CollectionFollowUpEntry = {
     id: `fup-${Date.now()}`,
     invoiceId: params.invoiceId,
     status: params.status,
     promiseDate: params.promiseDate,
     reminderTime: params.reminderTime || '09:00',
     receiptNumber: params.receiptNumber.trim() || 'S/N',
-    committedOrPaidAmountUsd: Math.max(0, Number(params.committedOrPaidAmountUsd) || 0),
+    committedOrPaidAmountUsd: rawAmount,
     notes: params.notes.trim(),
     registeredBy: params.registeredBy,
     registeredRole: params.registeredRole,
     createdAt: nowStr,
+    paymentMethod: params.paymentMethod,
+    bankName: params.bankName?.trim() || undefined,
+    checkNumber: params.checkNumber?.trim() || undefined,
+    checkDate: params.checkDate?.trim() || undefined,
+    checkType: params.checkType,
+    isActualPayment: shouldDeductBalance && (rawAmount > 0 || isTotalStatus),
+    officialReceiptCode: params.officialReceiptCode?.trim() || undefined,
+    clientCode: params.clientCode?.trim() || undefined,
+    clientAddress: params.clientAddress?.trim() || undefined,
   };
 
   let targetInvoice: ReceivableInvoiceRecord | null = null;
@@ -2160,24 +2221,31 @@ export function applyInvoiceFollowUpToCollection(
   const updatedInvoices = invoices.map((inv) => {
     if (inv.id !== params.invoiceId) return inv;
 
+    const previousApplied = inv.appliedCreditsUsd;
+    const previousPending = inv.pendingBalanceUsd;
     let nextApplied = inv.appliedCreditsUsd;
     let nextPending = inv.pendingBalanceUsd;
+    let effectivePaid = rawAmount;
 
-    if (params.status === 'Pago Total / Transferencia') {
-      const paid = createdFollowUp.committedOrPaidAmountUsd > 0
-        ? createdFollowUp.committedOrPaidAmountUsd
-        : inv.pendingBalanceUsd;
-      nextApplied = Number((inv.appliedCreditsUsd + paid).toFixed(2));
-      nextPending = Math.max(0, Number((inv.originalAmountUsd - nextApplied).toFixed(2)));
-    } else if (
-      params.status === 'Abono Parcial Recibido' &&
-      createdFollowUp.committedOrPaidAmountUsd > 0
-    ) {
-      nextApplied = Number(
-        (inv.appliedCreditsUsd + createdFollowUp.committedOrPaidAmountUsd).toFixed(2)
-      );
-      nextPending = Math.max(0, Number((inv.originalAmountUsd - nextApplied).toFixed(2)));
+    if (shouldDeductBalance) {
+      if (isTotalStatus) {
+        effectivePaid = rawAmount > 0 ? rawAmount : inv.pendingBalanceUsd;
+        nextApplied = Number((inv.appliedCreditsUsd + effectivePaid).toFixed(2));
+        nextPending = Math.max(0, Number((inv.originalAmountUsd - nextApplied).toFixed(2)));
+      } else if (rawAmount > 0) {
+        effectivePaid = rawAmount;
+        nextApplied = Number((inv.appliedCreditsUsd + effectivePaid).toFixed(2));
+        nextPending = Math.max(0, Number((inv.originalAmountUsd - nextApplied).toFixed(2)));
+      }
     }
+
+    createdFollowUp = {
+      ...createdFollowUp,
+      committedOrPaidAmountUsd: effectivePaid,
+      previousAppliedCreditsUsd: previousApplied,
+      previousPendingBalanceUsd: previousPending,
+      newPendingBalanceUsd: nextPending,
+    };
 
     const updated: ReceivableInvoiceRecord = {
       ...inv,

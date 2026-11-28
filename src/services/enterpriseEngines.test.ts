@@ -26,6 +26,7 @@ import {
 } from '../utils/googleMapsRouting';
 import {
   calculateBearingDegrees,
+  computeHudDetailedStatsDistribution,
   computeTrajectoryVitalMetrics,
   evaluateUnregisteredStopAtPoint,
   shouldRecordTrajectoryStep,
@@ -294,7 +295,21 @@ test('Street-and-curve router traces multi-step avenue geometry without straight
   const vitalMetrics = computeTrajectoryVitalMetrics(checkpoints, streetSteps);
   assert.ok(vitalMetrics.totalDistanceKm > 3);
   assert.ok(vitalMetrics.movingMinutes > 0);
+
+  const hudStats = computeHudDetailedStatsDistribution(
+    checkpoints,
+    vitalMetrics.movingMinutes,
+    vitalMetrics.stoppedMinutes
+  );
+  assert.ok(hudStats.averageSpeedKmh > 0);
+  assert.ok(hudStats.movingAverageSpeedKmh >= hudStats.averageSpeedKmh);
+  assert.equal(hudStats.movingPercentage + hudStats.stoppedPercentage, 100);
+  assert.ok(hudStats.averageGpsAccuracyMeters > 0 && hudStats.averageGpsAccuracyMeters <= 10);
+  assert.ok(hudStats.motionDistributionSlices.length >= 2);
+  assert.ok(hudStats.speedDistributionSlices.length >= 2);
+  assert.ok(hudStats.gpsAccuracyDistributionSlices.length >= 1);
 });
+
 
 
 

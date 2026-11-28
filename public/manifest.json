@@ -1,32 +1,26 @@
 {
   "id": "/",
-  "name": "GEOLATINA — Control Comercial y Rutas Industrial Latina S.A.",
-  "short_name": "GEOLATINA",
-  "description": "Plataforma corporativa de georreferenciación satelital, inteligencia comercial 12M (Latina & Induless) y gestión de cobranzas de Industrial Latina S.A.",
+  "name": "GEO LATINA — Industrial Latina",
+  "short_name": "GEO LATINA",
+  "description": "Plataforma corporativa de geolocalización satelital, control de rutas, inteligencia comercial 12M y gestión de cobranzas de Industrial Latina S.A.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "any",
-  "background_color": "#070D1E",
-  "theme_color": "#0A2540",
+  "orientation": "portrait",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0F172A",
   "icons": [
     {
       "src": "/pwa-192x192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "/pwa-512x512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/pwa-maskable-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }

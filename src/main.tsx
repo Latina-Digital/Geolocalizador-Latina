@@ -1,6 +1,8 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { GlobalErrorBoundary } from './components/GlobalErrorBoundary';
 import './index.css';
+import { initGlobalPwaInstallListener } from './services/pwaInstallService';
 
 declare global {
   interface Window {
@@ -18,6 +20,19 @@ window.gm_authFailure = () => {
   window.dispatchEvent(new CustomEvent('gmp-billing-error', { detail: 'BillingNotEnabledMapError' }));
   window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
 };
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reasonMsg =
+    typeof event.reason === 'string'
+      ? event.reason
+      : event.reason?.message || '';
+  if (
+    /Failed to fetch|NetworkError|Mixed Content|AbortError|Load failed/i.test(reasonMsg) ||
+    GMP_BILLING_OR_QUOTA_REGEX.test(reasonMsg)
+  ) {
+    event.preventDefault();
+  }
+});
 
 const origConsoleError = console.error;
 console.error = (...args: unknown[]) => {
@@ -44,13 +59,27 @@ console.error = (...args: unknown[]) => {
   origConsoleError.apply(console, args);
 };
 
+try {
+  initGlobalPwaInstallListener();
+} catch {
+  // PWA listener optional in restricted contexts
+}
+
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
       // Service worker registration optional in restricted iframe contexts
     });
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+const rootElement = document.getElementById('root');
+if (rootElement) {
+  createRoot(rootElement).render(
+    <GlobalErrorBoundary scopeName="GEO LATINA — Industrial Latina">
+      <App />
+    </GlobalErrorBoundary>
+  );
+}
+
 

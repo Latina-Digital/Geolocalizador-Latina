@@ -1,4 +1,4 @@
-const CACHE_NAME = 'geolatina-enterprise-pwa-v2.4.0';
+const CACHE_NAME = 'geolatina-pwa-v3.0.0';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -37,11 +37,14 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Bypass API & Google Maps dynamic calls so live data is never stale
+
+  // Never cache dynamic API calls, Google Maps tiles/SDK, or external APK binaries
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.toLowerCase().endsWith('.apk') ||
     url.hostname.includes('googleapis.com') ||
-    url.hostname.includes('gstatic.com')
+    url.hostname.includes('gstatic.com') ||
+    url.origin !== self.location.origin
   ) {
     return;
   }
@@ -49,12 +52,23 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((networkRes) => {
-        if (networkRes && networkRes.status === 200 && url.origin === self.location.origin) {
+        if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
           const clone = networkRes.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          caches
+            .open(CACHE_NAME)
+            .then((cache) => cache.put(req, clone))
+            .catch(() => {});
         }
         return networkRes;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('/index.html')))
+      .catch(() =>
+        caches.match(req).then((cached) => {
+          if (cached) return cached;
+          if (req.mode === 'navigate') {
+            return caches.match('/index.html');
+          }
+          return undefined;
+        })
+      )
   );
 });

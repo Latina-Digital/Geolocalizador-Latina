@@ -13,6 +13,10 @@ import { GeoAuditLogEntry } from '../services/geoAuditLogger';
 import { GpsFraudAlertRecord } from '../services/geoIntegrityGuard';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import {
+  formatVisitActivitiesLabel,
+  getVisitCombinedAmountUsd,
+} from '../services/routeActivityEngine';
+import {
   FileText,
   Printer,
   Download,
@@ -68,10 +72,13 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
   const totalVisits = targetAgent ? targetAgent.visits.length : 0;
   const compliancePct = totalVisits > 0 ? Math.round((completedVisits / totalVisits) * 100) : 0;
   const totalSales = targetAgent
-    ? targetAgent.visits.reduce((acc, v) => acc + (v.orderAmount || 0), 0)
+    ? targetAgent.visits.reduce((acc, v) => acc + (v.venta?.montoPedido ?? v.orderAmount ?? 0), 0)
     : 0;
   const totalCollected = targetAgent
-    ? targetAgent.visits.reduce((acc, v) => acc + (v.collectedAmount || 0), 0)
+    ? targetAgent.visits.reduce(
+        (acc, v) => acc + (v.cobranza?.montoCobrado ?? v.collectedAmount ?? 0),
+        0
+      )
     : 0;
 
   const handlePrintNativeA4 = () => {
@@ -391,7 +398,7 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
                     </thead>
                     <tbody>
                       {targetAgent.visits.map((v, idx) => {
-                        const amount = v.orderAmount || v.collectedAmount || 0;
+                        const amount = getVisitCombinedAmountUsd(v);
                         return (
                           <tr
                             key={v.id}
@@ -401,7 +408,12 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
                             <td className="border border-slate-300 p-2">
                               <div className="font-bold text-slate-900">{v.name}</div>
                               <div className="text-[11px] text-slate-600">{v.address}</div>
-                              {v.notes && (
+                              {v.visita?.comentario && (
+                                <div className="text-[11px] text-sky-800 mt-0.5">
+                                  Visita: {v.visita.comentario}
+                                </div>
+                              )}
+                              {v.notes && !v.visita?.comentario && (
                                 <div className="text-[11px] text-slate-500 italic mt-0.5">
                                   Obs: {v.notes}
                                 </div>
@@ -417,14 +429,19 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
                             </td>
                             <td className="border border-slate-300 p-2">
                               <div className="font-bold">
-                                {v.activityType || v.status.toUpperCase()}
+                                {formatVisitActivitiesLabel(v)}
                               </div>
                               <div className="text-[11px] font-mono text-slate-600">
                                 {v.invoiceOrReceiptNumber || 'Sin doc.'}
                               </div>
+                              {(v.venta?.montoPedido || 0) > 0 && (v.cobranza?.montoCobrado || 0) > 0 && (
+                                <div className="text-[10px] text-slate-600 mt-0.5">
+                                  Vta: ${v.venta!.montoPedido.toFixed(2)} · Cob: ${v.cobranza!.montoCobrado.toFixed(2)}
+                                </div>
+                              )}
                             </td>
                             <td className="border border-slate-300 p-2 text-right font-mono font-bold tabular-nums">
-                              ${amount.toFixed(2)}
+                              {amount > 0 ? `$${amount.toFixed(2)}` : '—'}
                             </td>
                           </tr>
                         );

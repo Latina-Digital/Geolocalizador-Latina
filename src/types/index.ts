@@ -33,11 +33,36 @@ export type ActivityType =
   | 'VENTA'
   | 'COTIZACION_PROFORMA'
   | 'COBRANZA'
+  | 'VISITA'
   | 'VISITA_TECNICA'
   | 'POSTVENTA'
   | 'SEGUIMIENTO'
   | 'OTRO';
 export type PaymentMethod = 'EFECTIVO' | 'TRANSFERENCIA' | 'CHEQUE' | 'CREDITO';
+
+export type RouteActivityKind = 'VENTA' | 'COBRANZA' | 'VISITA';
+
+export interface VisitSaleRecord {
+  monto: number;
+  numeroPedido?: string;
+  modalidadVenta: PaymentMethod;
+  observaciones?: string;
+}
+
+export interface VisitCollectionRecord {
+  montoCobrado: number;
+  numeroRecibo?: string;
+  metodoPago: PaymentMethod;
+  observaciones?: string;
+  whatsappPhone?: string;
+  receiptNumber?: string;
+  registeredAtLabel?: string;
+  registeredDateIso?: string;
+}
+
+export interface VisitCommentRecord {
+  comentario: string;
+}
 
 export interface ClientVisit {
   id: string;
@@ -58,8 +83,12 @@ export interface ClientVisit {
   travelMinutesFromPrevious?: number; // Tiempo ocupado en trayecto
   status: 'pendiente' | 'en_camino' | 'en_visita' | 'completada' | 'no_visitada';
   
-  // Actividad registrada (Venta, Cotización, Cobranza, Visita Técnica, Postventa)
+  // Actividad registrada (compatibilidad hacia atrás + soporte multi-actividad)
   activityType?: ActivityType;
+  actividades?: RouteActivityKind[];
+  venta?: VisitSaleRecord;
+  cobranza?: VisitCollectionRecord;
+  visita?: VisitCommentRecord;
   orderAmount?: number; // USD
   collectedAmount?: number; // USD (para cobranza)
   invoiceOrReceiptNumber?: string;

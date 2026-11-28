@@ -14,7 +14,6 @@ import {
   DashboardBlockId,
   moveBlockInOrder,
 } from '../services/uiConfigEngine';
-import { canUserAccessTicConfig } from '../services/latinaApiEngine';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import { IndustrialLatinaLogoWall } from './IndustrialLatinaLogoWall';
 import {
@@ -30,6 +29,7 @@ import {
   RotateCcw,
   Upload,
   Sparkles,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 const BLOCK_LABELS: Record<DashboardBlockId, string> = {
@@ -41,10 +41,11 @@ const BLOCK_LABELS: Record<DashboardBlockId, string> = {
 
 export const AdminUiBuilderModal: React.FC = () => {
   const {
-    user,
+    isSuperAdminXbriones,
     uiConfig,
     isUiBuilderOpen,
     closeUiBuilderModal,
+    openRolePermissionsDrawer,
     updateUiConfig,
     resetUiConfigToDefaults,
     recordAuditAction,
@@ -66,8 +67,8 @@ export const AdminUiBuilderModal: React.FC = () => {
     }
   }, [isUiBuilderOpen, uiConfig]);
 
-  // Exclusivo para Perfil ADMIN y Usuario XBRIONES
-  if (!isUiBuilderOpen || !canUserAccessTicConfig(user)) {
+  // Controlado por permisos dinámicos en contexto (activePermissions.editorPlataforma)
+  if (!isUiBuilderOpen) {
     return null;
   }
 
@@ -169,14 +170,30 @@ export const AdminUiBuilderModal: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={closeUiBuilderModal}
-            aria-label="Cerrar Personalizar Plataforma"
-            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isSuperAdminXbriones && (
+              <button
+                type="button"
+                data-testid="uibuilder-open-role-perms-btn"
+                onClick={() => {
+                  closeUiBuilderModal();
+                  openRolePermissionsDrawer();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                <span>Permisos por Perfil (En Vivo)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={closeUiBuilderModal}
+              aria-label="Cerrar Personalizar Plataforma"
+              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}

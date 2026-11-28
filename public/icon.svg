@@ -1,16 +1,101 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0A2540" />
-      <stop offset="100%" stop-color="#070D1E" />
+    <radialGradient id="bg-grad" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#1E3A5F" />
+      <stop offset="55%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#080E1D" />
+    </radialGradient>
+    <linearGradient id="industrial-blue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1D59A8" />
+      <stop offset="55%" stop-color="#0F3568" />
+      <stop offset="100%" stop-color="#082042" />
     </linearGradient>
-    <linearGradient id="pin" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#F59E0B" />
-      <stop offset="100%" stop-color="#D97706" />
+    <linearGradient id="gold-medallion" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE066" />
+      <stop offset="50%" stop-color="#F5B700" />
+      <stop offset="100%" stop-color="#D98A00" />
     </linearGradient>
+    <linearGradient id="red-ribbon" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EF4444" />
+      <stop offset="50%" stop-color="#D32F2F" />
+      <stop offset="100%" stop-color="#991B1B" />
+    </linearGradient>
+    <filter id="drop" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#020617" flood-opacity="0.7" />
+    </filter>
   </defs>
-  <rect width="512" height="512" rx="108" fill="url(#bg)" />
-  <circle cx="256" cy="256" r="196" fill="none" stroke="#F59E0B" stroke-width="6" stroke-opacity="0.28" />
-  <path d="M256 96c-70.7 0-128 57.3-128 128 0 92.8 112.5 182.2 117.3 185.9a17.5 17.5 0 0 0 21.4 0C271.5 406.2 384 316.8 384 224c0-70.7-57.3-128-128-128zm0 176c-26.5 0-48-21.5-48-48s21.5-48 48-48 48 21.5 48 48-21.5 48-48 48z" fill="url(#pin)" />
-  <circle cx="256" cy="224" r="24" fill="#D32F2F" />
+
+  <!-- Full-bleed corporate navy background for clean any & maskable rendering -->
+  <rect width="512" height="512" fill="url(#bg-grad)" />
+
+  <!-- Subtle outer compass ring well inside safe zone -->
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#F5B700" stroke-width="3" stroke-opacity="0.24" stroke-dasharray="10 8" />
+
+  <!-- Corporate Industrial Latina Emblem centered inside 72% safe zone -->
+  <g filter="url(#drop)">
+    <!-- Top Brand Header inside safe zone -->
+    <text
+      x="256"
+      y="134"
+      text-anchor="middle"
+      fill="#FFFFFF"
+      font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+      font-weight="900"
+      font-size="34"
+      letter-spacing="4"
+    >LATINA</text>
+
+    <!-- Red Ribbons below rosette -->
+    <path
+      d="M 220 296 L 178 386 L 208 374 L 226 394 L 252 312 Z"
+      fill="url(#red-ribbon)"
+      stroke="#FFFFFF"
+      stroke-width="6"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M 292 296 L 334 386 L 304 374 L 286 394 L 260 312 Z"
+      fill="url(#red-ribbon)"
+      stroke="#FFFFFF"
+      stroke-width="6"
+      stroke-linejoin="round"
+    />
+
+    <!-- Industrial Latina Rosette / Gear Seal -->
+    <path
+      d="M 256 154 L 269 166 L 286 159 L 294 175 L 313 174 L 315 192 L 333 197 L 329 215 L 344 226 L 334 242 L 345 258 L 330 270 L 335 288 L 317 294 L 315 312 L 296 312 L 288 328 L 270 322 L 256 334 L 242 322 L 224 328 L 216 312 L 197 312 L 195 294 L 177 288 L 182 270 L 167 258 L 178 242 L 168 226 L 183 215 L 179 197 L 197 192 L 199 174 L 218 175 L 226 159 L 243 166 Z"
+      fill="url(#industrial-blue)"
+      stroke="#FFFFFF"
+      stroke-width="7"
+      stroke-linejoin="round"
+    />
+
+    <!-- Inner white ring -->
+    <circle cx="256" cy="244" r="64" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-opacity="0.92" />
+
+    <!-- Gold central medallion -->
+    <circle cx="256" cy="244" r="54" fill="url(#gold-medallion)" stroke="#0F3568" stroke-width="3.5" />
+
+    <!-- Corporate Blue "L" -->
+    <path
+      d="M 236 210 H 256 V 256 H 282 V 274 H 236 Z"
+      fill="#0B2D5C"
+      stroke="#FFFFFF"
+      stroke-width="2"
+      stroke-linejoin="round"
+    />
+
+    <!-- Subtle GEO pill caption below ribbons -->
+    <rect x="190" y="404" width="132" height="28" rx="14" fill="#F5B700" />
+    <text
+      x="256"
+      y="423"
+      text-anchor="middle"
+      fill="#0F172A"
+      font-family="system-ui, -apple-system, 'Segoe UI', Arial, sans-serif"
+      font-weight="900"
+      font-size="16"
+      letter-spacing="2.2"
+    >GEO LATINA</text>
+  </g>
 </svg>

@@ -25,14 +25,13 @@ import {
 import { checkForAnomalies, calculateDistanceKm, hasShiftExceeded9Hours } from './utils/geoCalculations';
 import { generateDailyPDFReport } from './services/pdfReportGenerator';
 
-import { Header } from './components/Header';
+import { UnifiedTopbar } from './components/UnifiedTopbar';
 import { AdminSupervisorDashboard } from './components/AdminSupervisorDashboard';
 import { AgentMobileView } from './components/AgentMobileView';
 import { LoginModal } from './components/LoginModal';
 import { ReportsModal } from './components/ReportsModal';
 import { AlertsDrawer } from './components/AlertsDrawer';
 import { CorporateLoginGate } from './components/CorporateLoginGate';
-import { CorporateSessionBar } from './components/CorporateSessionBar';
 import { SystemConfigModal } from './components/SystemConfigModal';
 import { AuditHistoryModal } from './components/AuditHistoryModal';
 import { GpsAntiFraudModal } from './components/GpsAntiFraudModal';
@@ -42,14 +41,40 @@ import { ProductionVisitRegistrationModal } from './components/ProductionVisitRe
 import { HierarchyCascadeBar } from './components/HierarchyCascadeBar';
 import { CommercialPortfolioAnalysisView } from './components/CommercialPortfolioAnalysisView';
 import { ReceivablesCollectionsView } from './components/ReceivablesCollectionsView';
+import { ImpersonationStatusBar } from './components/ImpersonationStatusBar';
+import { RolePermissionsConfigDrawer } from './components/RolePermissionsConfigDrawer';
+import { VitalControlHubBar } from './components/VitalControlHubBar';
+import { ExecutiveSummaryModal } from './components/ExecutiveSummaryModal';
+import { PlatformStatusModal } from './components/PlatformStatusModal';
+import { CriticalAlertsModal } from './components/CriticalAlertsModal';
+import { computeExecutiveSummaryData } from './services/executiveSummaryEngine';
+import {
+  buildUnifiedCriticalAlerts,
+  computePlatformStatusData,
+} from './services/platformAndAlertsEngine';
+import {
+  RouteActivityUpdatePayload,
+  formatVisitActivitiesLabel,
+} from './services/routeActivityEngine';
+import {
+  sanitizeStoredAgents,
+  sanitizeStoredAlerts,
+  sanitizeStoredGeofences,
+  sanitizeStoredUser,
+} from './services/storageSanitizer';
+import {
+  VitalHubCardActionType,
+  computeVitalHubCards,
+} from './services/vitalControlHubEngine';
 import { GeoLatinaSystemProvider, useGeoLatinaSystem } from './context/GeoLatinaSystemContext';
-import { canUserAccessTicConfig } from './services/latinaApiEngine';
 import {
   CascadeFilterState,
   ClientPortfolioRecord,
-  CollectionManagementStatus,
+  CollectionFollowUpEntry,
+  ERP_PORTFOLIO_STORAGE_KEY,
   ProductOpportunityRecommendation,
   ReceivableInvoiceRecord,
+  RegisterInvoiceFollowUpParams,
   applyInvoiceFollowUpToCollection,
   filterInvoicesByCascade,
   filterPortfolioByCascade,
@@ -62,7 +87,7 @@ import {
   syncCommercialEventToLatinaWebApi,
 } from './services/commercialIntelligenceEngine';
 import { CustomGeofence } from './types';
-import { ShieldAlert, Smartphone, Monitor, Plus, Settings, Users, CreditCard, Map as MapIcon } from 'lucide-react';
+import { ShieldAlert } from 'lucide-react';
 
 export default function App() {
   return (
@@ -70,6 +95,7 @@ export default function App() {
       <GeoLatinaApplicationCore />
       <SystemConfigModal />
       <AdminUiBuilderModal />
+      <RolePermissionsConfigDrawer />
     </GeoLatinaSystemProvider>
   );
 }
@@ -77,17 +103,44 @@ export default function App() {
 function GeoLatinaApplicationCore() {
   const {
     user: latinaSession,
+    activeProfileId,
+    activeProfileLabel,
+    activeImpersonation,
+    activePermissions,
     config: latinaConfig,
     uiConfig,
     auditLogs,
     gpsFraudAlerts,
+    apiSemaphore,
+    lastPingResult,
     isAuditHistoryOpen,
+    openAuditHistoryModal,
     closeAuditHistoryModal,
+    openGpsFraudDrawer,
+    acknowledgeGpsFraudAlert,
+    openSysConfigModal,
+    openUiBuilderModal,
     recordAuditAction,
     evaluateAndRecordGpsSample,
     switchActiveCorporateRole,
-    openSysConfigModal,
   } = useGeoLatinaSystem();
+
+  // Dual Theme (Light Default + Quick Dark Mode Toggle persisted in localStorage)
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light';
+    const saved = window.localStorage.getItem('geolatina_theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem('geolatina_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   // Google Maps Platform Demo Key Quota Exceeded state
   const [quotaExceeded, setQuotaExceeded] = useState(false);
@@ -101,7 +154,11 @@ function GeoLatinaApplicationCore() {
   const [currentUser, setCurrentUser] = useState<User>(() => {
     const saved = localStorage.getItem('geo_latina_user');
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { /* ignore */ }
+      try {
+        return sanitizeStoredUser(JSON.parse(saved), INITIAL_USERS[0]);
+      } catch {
+        /* ignore */
+      }
     }
     return INITIAL_USERS[0]; // Director General
   });
@@ -134,13 +191,22 @@ function GeoLatinaApplicationCore() {
         setSelectedAgentId('agt-1');
       }
     }
-  }, [latinaSession?.timestamp, latinaSession?.rol]);
+  }, [
+    latinaSession?.timestamp,
+    latinaSession?.rol,
+    latinaSession?.usuario,
+    latinaSession?.mappedGeoLatinaUserId,
+  ]);
 
   // Custom Geofences state
   const [customGeofences, setCustomGeofences] = useState<CustomGeofence[]>(() => {
     const saved = localStorage.getItem('geo_latina_geofences');
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { /* ignore */ }
+      try {
+        return sanitizeStoredGeofences(JSON.parse(saved), INITIAL_GEOFENCES);
+      } catch {
+        /* ignore */
+      }
     }
     return INITIAL_GEOFENCES;
   });
@@ -150,13 +216,10 @@ function GeoLatinaApplicationCore() {
     const saved = localStorage.getItem('geo_latina_agents');
     if (saved) {
       try {
-        const parsed = JSON.parse(saved);
-        // Ensure enriched CARLOS_VISITS fields are present
-        if (parsed['agt-1'] && (!parsed['agt-1'].visits?.[0]?.clientRuc)) {
-          return INITIAL_AGENTS_STATE;
-        }
-        return parsed;
-      } catch (e) { /* ignore */ }
+        return sanitizeStoredAgents(JSON.parse(saved), INITIAL_AGENTS_STATE);
+      } catch {
+        /* ignore */
+      }
     }
     return INITIAL_AGENTS_STATE;
   });
@@ -168,7 +231,11 @@ function GeoLatinaApplicationCore() {
   const [alerts, setAlerts] = useState<SuspiciousAlert[]>(() => {
     const saved = localStorage.getItem('geo_latina_alerts');
     if (saved) {
-      try { return JSON.parse(saved); } catch (e) { /* ignore */ }
+      try {
+        return sanitizeStoredAlerts(JSON.parse(saved), INITIAL_ALERTS);
+      } catch {
+        /* ignore */
+      }
     }
     return INITIAL_ALERTS;
   });
@@ -182,6 +249,17 @@ function GeoLatinaApplicationCore() {
   const [showAlertsDrawer, setShowAlertsDrawer] = useState<boolean>(false);
   const [nativePdfMode, setNativePdfMode] = useState<NativeReportMode | null>(null);
   const [showProductionVisitModal, setShowProductionVisitModal] = useState<boolean>(false);
+
+  // Solicitudes de navegación profunda 1-clic desde el Hub de Control Vital
+  const [receivablesFilterRequest, setReceivablesFilterRequest] = useState<{
+    filter: 'ALL' | 'MORA' | 'CRITICAL_0_5' | 'UPCOMING_6_15' | 'PREVENTIVE_16_PLUS';
+    token: number;
+  } | null>(null);
+  const [intelligenceOpenRequest, setIntelligenceOpenRequest] = useState<{
+    tab: 'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO';
+    token: number;
+  } | null>(null);
+  const [gpsPermissionDenied, setGpsPermissionDenied] = useState<boolean>(false);
 
   // Mode override: Allow supervisor/director to preview the mobile agent experience
   const [previewMode, setPreviewMode] = useState<'auto' | 'mobile' | 'dashboard'>('auto');
@@ -197,11 +275,77 @@ function GeoLatinaApplicationCore() {
     executiveId: 'ALL',
     clientId: 'ALL',
   });
+  const [showExecutiveSummaryModal, setShowExecutiveSummaryModal] = useState(false);
+  const [showPlatformStatusModal, setShowPlatformStatusModal] = useState(false);
+  const [showCriticalAlertsModal, setShowCriticalAlertsModal] = useState(false);
+
+  // Reset cascade filter & sync active agent when XBRIONES switches simulated profile or specific user
+  useEffect(() => {
+    setCascadeFilter({ supervisorId: 'ALL', executiveId: 'ALL', clientId: 'ALL' });
+    setIntelligenceOpenRequest(null);
+    setReceivablesFilterRequest(null);
+    if (
+      activeImpersonation?.profileId === 'EJECUTIVO_VENTAS' &&
+      activeImpersonation.specificUserId &&
+      agents[activeImpersonation.specificUserId]
+    ) {
+      setSelectedAgentId(activeImpersonation.specificUserId);
+    }
+    if (activeProfileId !== 'EJECUTIVO_VENTAS') {
+      setPreviewMode('dashboard');
+    }
+  }, [activeProfileId, activeImpersonation?.specificUserId]);
+
+  // Auto-switch active primary module if the current module becomes disabled by live permissions
+  useEffect(() => {
+    const isCurrentAllowed =
+      (activePrimaryModule === 'MAPA_GPS' && activePermissions.mapaSatelital) ||
+      (activePrimaryModule === 'CLIENTES_ANALISIS_12M' && activePermissions.clientesAnalisis) ||
+      (activePrimaryModule === 'COBRANZAS_CARTERA' && activePermissions.facturasCobros);
+
+    if (!isCurrentAllowed) {
+      if (activePermissions.facturasCobros) {
+        setActivePrimaryModule('COBRANZAS_CARTERA');
+      } else if (activePermissions.clientesAnalisis) {
+        setActivePrimaryModule('CLIENTES_ANALISIS_12M');
+      } else if (activePermissions.mapaSatelital) {
+        setActivePrimaryModule('MAPA_GPS');
+      }
+    }
+  }, [
+    activePrimaryModule,
+    activePermissions.mapaSatelital,
+    activePermissions.clientesAnalisis,
+    activePermissions.facturasCobros,
+  ]);
+
+  // Revert mobile preview mode if modoMovilAgente is disabled for the active profile
+  useEffect(() => {
+    if (!activePermissions.modoMovilAgente && previewMode === 'mobile') {
+      setPreviewMode('dashboard');
+    }
+  }, [activePermissions.modoMovilAgente, previewMode]);
 
   // ERP/CRM: Cartera de Clientes 12M, Facturas por Vencer y Compromisos de Potencialización (con caché en localStorage)
-  const [clientPortfolio] = useState<ClientPortfolioRecord[]>(() =>
+  const [clientPortfolio, setClientPortfolio] = useState<ClientPortfolioRecord[]>(() =>
     loadClientPortfolioFromCache()
   );
+
+  const handleUpdateClientPhone = (clientId: string, newFormattedPhone: string) => {
+    const cleanPhone = newFormattedPhone.trim();
+    if (!clientId || !cleanPhone) return;
+    setClientPortfolio((prev) => {
+      const updated = prev.map((cli) =>
+        cli.id === clientId ? { ...cli, contactoTelefono: cleanPhone } : cli
+      );
+      try {
+        localStorage.setItem(ERP_PORTFOLIO_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // noop
+      }
+      return updated;
+    });
+  };
   const [receivableInvoices, setReceivableInvoices] = useState<ReceivableInvoiceRecord[]>(() =>
     loadReceivableInvoicesFromCache()
   );
@@ -311,6 +455,7 @@ function GeoLatinaApplicationCore() {
     if (isAgent && agentData?.currentStatus !== 'inactivo' && 'geolocation' in navigator) {
       watchIdRef.current = navigator.geolocation.watchPosition(
         (position) => {
+          setGpsPermissionDenied(false);
           const { latitude, longitude, speed: rawSpeed, accuracy, altitudeAccuracy } = position.coords;
           const currentSpeed = rawSpeed !== null ? rawSpeed * 3.6 : 32; // m/s to km/h
 
@@ -326,6 +471,9 @@ function GeoLatinaApplicationCore() {
           );
         },
         (error) => {
+          if (error.code === error.PERMISSION_DENIED) {
+            setGpsPermissionDenied(true);
+          }
           console.warn('GPS hardware access warning:', error.message);
         },
         {
@@ -580,32 +728,28 @@ function GeoLatinaApplicationCore() {
     });
   };
 
-  // Update client visit status (check-in, check-out, activity details)
+  // Update client visit status (check-in, check-out, multi-activity details)
   const handleUpdateVisitStatus = (
     agentId: string,
-    visitId: string, 
-    status: ClientVisit['status'], 
-    activityDetails?: {
-      activityType?: ActivityType;
-      orderAmount?: number;
-      collectedAmount?: number;
-      invoiceOrReceiptNumber?: string;
-      paymentMethod?: PaymentMethod;
-      notes?: string;
-      evidenceUrl?: string;
-      evidenceType?: 'photo' | 'video';
-      durationMinutes?: number;
-      travelMinutesFromPrevious?: number;
-    }
+    visitId: string,
+    status: ClientVisit['status'],
+    activityDetails?: Partial<RouteActivityUpdatePayload>
   ) => {
     const agSnap = agents[agentId];
     const visSnap = agSnap?.visits.find(v => v.id === visitId);
     if (agSnap && visSnap) {
+      const actLabel = activityDetails?.actividades?.length
+        ? formatVisitActivitiesLabel({ actividades: activityDetails.actividades })
+        : activityDetails?.activityType || '';
+      const saleAmt = activityDetails?.venta?.monto ?? activityDetails?.orderAmount;
+      const collAmt = activityDetails?.cobranza?.montoCobrado ?? activityDetails?.collectedAmount;
       recordAuditAction({
         eventType: 'VISITA_CLIENTE',
         detail: `Cliente "${visSnap.name}" actualizado a estado [${status.toUpperCase()}] por ${agSnap.user.name}.${
-          activityDetails?.orderAmount ? ` Venta: $${activityDetails.orderAmount.toLocaleString()}` : ''
-        }${activityDetails?.collectedAmount ? ` Cobro: $${activityDetails.collectedAmount.toLocaleString()}` : ''}`,
+          actLabel ? ` Actividades: ${actLabel}.` : ''
+        }${saleAmt ? ` Venta: $${saleAmt.toLocaleString()}` : ''}${
+          collAmt ? ` Cobro: $${collAmt.toLocaleString()}` : ''
+        }`,
         lat: visSnap.lat,
         lng: visSnap.lng,
         alertState: 'NORMAL',
@@ -620,17 +764,35 @@ function GeoLatinaApplicationCore() {
         if (v.id === visitId) {
           const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
           const isComplete = status === 'completada';
+          const hasMultiPayload = Array.isArray(activityDetails?.actividades);
           return {
             ...v,
             status,
             actualArrivalTime: status === 'en_visita' ? nowStr : v.actualArrivalTime,
             departureTime: isComplete ? (v.departureTime || nowStr) : v.departureTime,
             hasTachuelaPin: isComplete ? true : v.hasTachuelaPin,
+            clientRuc: activityDetails?.clientRuc || v.clientRuc,
             activityType: activityDetails?.activityType || v.activityType,
-            orderAmount: activityDetails?.orderAmount !== undefined ? activityDetails.orderAmount : v.orderAmount,
-            collectedAmount: activityDetails?.collectedAmount !== undefined ? activityDetails.collectedAmount : v.collectedAmount,
-            invoiceOrReceiptNumber: activityDetails?.invoiceOrReceiptNumber || v.invoiceOrReceiptNumber,
-            paymentMethod: activityDetails?.paymentMethod || v.paymentMethod,
+            actividades: hasMultiPayload ? activityDetails?.actividades : v.actividades,
+            venta: hasMultiPayload ? activityDetails?.venta : v.venta,
+            cobranza: hasMultiPayload ? activityDetails?.cobranza : v.cobranza,
+            visita: hasMultiPayload ? activityDetails?.visita : v.visita,
+            orderAmount: hasMultiPayload
+              ? activityDetails?.orderAmount
+              : activityDetails?.orderAmount !== undefined
+              ? activityDetails.orderAmount
+              : v.orderAmount,
+            collectedAmount: hasMultiPayload
+              ? activityDetails?.collectedAmount
+              : activityDetails?.collectedAmount !== undefined
+              ? activityDetails.collectedAmount
+              : v.collectedAmount,
+            invoiceOrReceiptNumber: hasMultiPayload
+              ? activityDetails?.invoiceOrReceiptNumber
+              : activityDetails?.invoiceOrReceiptNumber || v.invoiceOrReceiptNumber,
+            paymentMethod: hasMultiPayload
+              ? activityDetails?.paymentMethod
+              : activityDetails?.paymentMethod || v.paymentMethod,
             notes: activityDetails?.notes !== undefined ? activityDetails.notes : v.notes,
             evidenceUrl: activityDetails?.evidenceUrl || v.evidenceUrl,
             evidenceType: activityDetails?.evidenceType || v.evidenceType,
@@ -803,7 +965,10 @@ function GeoLatinaApplicationCore() {
 
   // Determine which UI to show:
   const isSupervisorRole = currentUser.role === 'DIRECTOR_GENERAL' || currentUser.role === 'SUPERVISOR_REGIONAL';
-  const shouldShowDashboard = previewMode === 'dashboard' || (previewMode === 'auto' && isSupervisorRole);
+  const shouldShowDashboard =
+    !activePermissions.modoMovilAgente ||
+    previewMode === 'dashboard' ||
+    (previewMode === 'auto' && isSupervisorRole);
 
   const activeAgentForMobile = isSupervisorRole
     ? (agents[selectedAgentId] || agents['agt-1'])
@@ -895,15 +1060,12 @@ function GeoLatinaApplicationCore() {
   };
 
   // Registrar seguimiento de cobro de factura en cartera, bitácora y LatinaWebApi
-  const handleRegisterInvoiceFollowUp = (params: {
-    invoiceId: string;
-    status: CollectionManagementStatus;
-    promiseDate: string;
-    reminderTime: string;
-    receiptNumber: string;
-    committedOrPaidAmountUsd: number;
-    notes: string;
-  }) => {
+  const handleRegisterInvoiceFollowUp = (
+    params: RegisterInvoiceFollowUpParams
+  ): {
+    createdFollowUp: CollectionFollowUpEntry;
+    targetInvoice: ReceivableInvoiceRecord | null;
+  } => {
     const { updatedInvoices, createdFollowUp, targetInvoice } = applyInvoiceFollowUpToCollection(
       receivableInvoices,
       {
@@ -917,10 +1079,19 @@ function GeoLatinaApplicationCore() {
     saveReceivableInvoicesToCache(updatedInvoices);
 
     if (targetInvoice) {
+      const paymentMeta = createdFollowUp.paymentMethod
+        ? ` | Forma Pago: ${createdFollowUp.paymentMethod}${
+            createdFollowUp.bankName ? ` (${createdFollowUp.bankName})` : ''
+          }`
+        : '';
+      const receiptMeta = createdFollowUp.officialReceiptCode
+        ? ` | Recibo Oficial: ${createdFollowUp.officialReceiptCode}`
+        : '';
+
       recordAuditAction({
         eventType: 'CONSULTA_CLIENTE',
         alertState: 'NORMAL',
-        detail: `[GESTIÓN DE COBRO - ${targetInvoice.invoiceNumber}] Cliente "${targetInvoice.clientName}" -> Estado: ${createdFollowUp.status} | Compromiso/Abono: $${createdFollowUp.committedOrPaidAmountUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} | Promesa: ${createdFollowUp.promiseDate} (${createdFollowUp.reminderTime}) | Comp: ${createdFollowUp.receiptNumber}.`,
+        detail: `[GESTIÓN DE COBRO - ${targetInvoice.invoiceNumber}] Cliente "${targetInvoice.clientName}" -> Estado: ${createdFollowUp.status}${paymentMeta} | Compromiso/Abono: $${createdFollowUp.committedOrPaidAmountUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} | Nuevo Saldo: $${targetInvoice.pendingBalanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })} | Promesa: ${createdFollowUp.promiseDate} (${createdFollowUp.reminderTime}) | Comp: ${createdFollowUp.receiptNumber}${receiptMeta}.`,
       });
 
       syncCommercialEventToLatinaWebApi(
@@ -935,6 +1106,8 @@ function GeoLatinaApplicationCore() {
         latinaSession
       );
     }
+
+    return { createdFollowUp, targetInvoice };
   };
 
   // Navegar directamente desde la tarjeta de un cliente a Google Maps / Iniciar Visita
@@ -960,8 +1133,163 @@ function GeoLatinaApplicationCore() {
     return <CorporateLoginGate />;
   }
 
+  const unreadOperationalAlertsCount = alerts.filter((a) => !a.resolved).length;
+
+  // Cálculo reactivo del Hub de Control Vital filtrado por perfil activo, cascada y matriz de permisos
+  const vitalHubResult = computeVitalHubCards({
+    activeProfileId,
+    activePermissions,
+    scopedClients: cascadeFilteredClients,
+    scopedInvoices: cascadeFilteredInvoices,
+    scopedAgents: effectiveAgentsForMap,
+    activeAgentForMobile,
+    operationalAlerts: alerts,
+    gpsFraudAlerts,
+    committedOpportunities,
+    apiSemaphore,
+    isGpsLiveActive: !gpsPermissionDenied && typeof navigator !== 'undefined' && 'geolocation' in navigator,
+    gpsPermissionDenied,
+  });
+
+  // Navegación accionable 1-clic desde cada tarjeta del Hub de Control Vital
+  const handleVitalHubCardAction = (actionType: VitalHubCardActionType) => {
+    const token = Date.now();
+    switch (actionType) {
+      case 'FOCUS_MAP_GPS':
+        if (activePermissions.mapaSatelital) {
+          setActivePrimaryModule('MAPA_GPS');
+        }
+        break;
+      case 'OPEN_REGISTER_VISIT':
+        if (activePermissions.registrarCerrarVisita) {
+          setShowProductionVisitModal(true);
+        }
+        break;
+      case 'OPEN_URGENT_RECEIVABLES':
+        if (activePermissions.facturasCobros) {
+          const hasMora = cascadeFilteredInvoices.some(
+            (i) => i.pendingBalanceUsd > 0 && i.daysToMaturity < 0
+          );
+          setReceivablesFilterRequest({
+            filter: hasMora ? 'MORA' : 'CRITICAL_0_5',
+            token,
+          });
+          setActivePrimaryModule('COBRANZAS_CARTERA');
+        }
+        break;
+      case 'OPEN_ALL_RECEIVABLES':
+        if (activePermissions.facturasCobros) {
+          setReceivablesFilterRequest({ filter: 'ALL', token });
+          setActivePrimaryModule('COBRANZAS_CARTERA');
+        }
+        break;
+      case 'OPEN_CHURN_INTELLIGENCE':
+        if (activePermissions.clientesAnalisis) {
+          setActivePrimaryModule('CLIENTES_ANALISIS_12M');
+          if (activePermissions.inteligenciaComercial) {
+            setIntelligenceOpenRequest({ tab: 'INACTIVOS_FUGA', token });
+          }
+        }
+        break;
+      case 'OPEN_PORTFOLIO_ANALYSIS':
+        if (activePermissions.clientesAnalisis) {
+          setActivePrimaryModule('CLIENTES_ANALISIS_12M');
+        }
+        break;
+      case 'OPEN_GPS_FRAUD':
+        if (activePermissions.verAlertasGpsAntifraude) {
+          openGpsFraudDrawer();
+        } else {
+          setShowAlertsDrawer(true);
+        }
+        break;
+      case 'OPEN_ALERTS_DRAWER':
+        setShowAlertsDrawer(true);
+        break;
+      case 'OPEN_TIC_CONFIG':
+        if (activePermissions.accesoConexionesTicApi) {
+          openSysConfigModal();
+        }
+        break;
+      case 'OPEN_UI_BUILDER':
+        if (activePermissions.editorPlataforma) {
+          openUiBuilderModal();
+        }
+        break;
+      case 'OPEN_EXECUTIVE_SUMMARY':
+        setShowExecutiveSummaryModal(true);
+        break;
+      case 'OPEN_PLATFORM_STATUS':
+        setShowPlatformStatusModal(true);
+        break;
+      case 'OPEN_CRITICAL_ALERTS':
+        setShowCriticalAlertsModal(true);
+        break;
+    }
+  };
+
+  const executiveSummaryScopeLabel = (() => {
+    const parts: string[] = [];
+    if (effectiveCascade.effectiveSupervisorId !== 'ALL') {
+      const sup = effectiveCascade.availableSupervisors.find(
+        (s) => s.id === effectiveCascade.effectiveSupervisorId
+      );
+      if (sup) parts.push(sup.name);
+    }
+    if (effectiveCascade.effectiveExecutiveId !== 'ALL') {
+      const exec = effectiveCascade.availableExecutives.find(
+        (e) => e.id === effectiveCascade.effectiveExecutiveId
+      );
+      if (exec) parts.push(exec.name);
+    }
+    if (effectiveCascade.effectiveClientId !== 'ALL') {
+      const cli = cascadeAvailableClients.find(
+        (c) => c.id === effectiveCascade.effectiveClientId
+      );
+      if (cli) parts.push(cli.razonSocial);
+    }
+    return parts.length > 0 ? parts.join(' / ') : 'Consolidado Nacional';
+  })();
+
+  const executiveSummaryData = computeExecutiveSummaryData({
+    scopeLabel: executiveSummaryScopeLabel,
+    scopedClients: cascadeFilteredClients,
+    scopedInvoices: cascadeFilteredInvoices,
+    scopedAgents: effectiveAgentsForMap,
+    operationalAlerts: alerts,
+    gpsFraudAlerts,
+    committedOpportunities,
+    apiSemaphore,
+  });
+
+  const isGpsBrowserLive =
+    !gpsPermissionDenied && typeof navigator !== 'undefined' && 'geolocation' in navigator;
+
+  const platformStatusData = computePlatformStatusData({
+    apiSemaphore,
+    latinaConfig,
+    latinaSession,
+    lastPingLatencyMs: lastPingResult?.latencyMs ?? null,
+    agents: effectiveAgentsForMap,
+    auditLogs,
+    isGpsLiveActive: isGpsBrowserLive,
+    gpsPermissionDenied,
+    activeProfileLabel,
+  });
+
+  const unifiedCriticalAlerts = buildUnifiedCriticalAlerts({
+    scopeLabel: executiveSummaryScopeLabel,
+    scopedAgents: effectiveAgentsForMap,
+    operationalAlerts: alerts,
+    gpsFraudAlerts,
+    canSeeFraudAlerts: activePermissions.verAlertasGpsAntifraude,
+  });
+
   return (
-    <div id="app" className="w-screen max-w-full min-h-[100dvh] bg-[var(--geo-bg-primary,#070d1e)] text-[var(--geo-text-primary,#f8fafc)] flex flex-col font-sans selection:bg-amber-500 selection:text-slate-950 overflow-x-hidden m-0 p-0">
+    <div
+      id="app"
+      className="w-screen max-w-full min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-amber-400 selection:text-slate-950 overflow-x-hidden m-0 p-0 transition-colors"
+    >
       {/* Google Maps Platform Demo Key Quota Exceeded Banner */}
       {quotaExceeded && (
         <div role="alert" className="sticky top-0 z-50 flex items-center justify-between gap-4 bg-amber-50 border-b border-amber-300 px-4 py-2.5 text-sm text-amber-900 w-full">
@@ -981,29 +1309,41 @@ function GeoLatinaApplicationCore() {
         </div>
       )}
 
-      {/* Módulo 7: Barra Superior Corporativa de Sesión Activa (GEOLATINA | LatinaSoft Conectado) */}
-      <CorporateSessionBar />
+      {/* Barra Superior Ultradelgada (36px) de Simulación de Perfil — EXCLUSIVA XBRIONES */}
+      <ImpersonationStatusBar
+        previewMode={shouldShowDashboard ? 'dashboard' : 'mobile'}
+        onToggleMobileAgentView={() => {
+          setActivePrimaryModule('MAPA_GPS');
+          setPreviewMode((prev) => (prev === 'mobile' ? 'dashboard' : 'mobile'));
+        }}
+      />
 
-      {/* Top Main Navigation Header */}
-      <Header
+      {/* Única Barra Superior Compacta (64px) */}
+      <UnifiedTopbar
         currentUser={currentUser}
-        onOpenAlerts={() => setShowAlertsDrawer(true)}
-        onOpenReports={() => setShowReportsModal(true)}
-        onSwitchUser={() => setShowLoginModal(true)}
-        activeAlerts={alerts}
-        isTrackingActive={agents[selectedAgentId]?.currentStatus !== 'inactivo'}
+        activePrimaryModule={activePrimaryModule}
+        onSelectPrimaryModule={(mod) => setActivePrimaryModule(mod)}
+        previewMode={previewMode}
+        shouldShowDashboard={shouldShowDashboard}
+        onChangePreviewMode={(mode) => setPreviewMode(mode)}
+        unreadOperationalAlertsCount={unreadOperationalAlertsCount}
+        onOpenNotificationsDrawer={() => setShowAlertsDrawer(true)}
+        onOpenReportsModal={() => setShowReportsModal(true)}
+        onOpenNativePdfPreview={() => setNativePdfMode('ACTIVIDADES_EJECUTIVO')}
+        onOpenRegisterVisitModal={() => setShowProductionVisitModal(true)}
+        onOpenSwitchUserModal={() => setShowLoginModal(true)}
+        theme={theme}
+        onToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
       />
 
       {/* Real-time Push Alert Banner (immediate notification) */}
       {latestToastAlert && !latestToastAlert.resolved && (
-        <div className="w-full bg-gradient-to-r from-red-600 via-rose-700 to-red-800 text-white px-4 py-2.5 shadow-2xl flex items-center justify-between z-40 animate-in slide-in-from-top duration-300">
+        <div className="w-full bg-red-600 text-white px-4 py-2.5 shadow-md flex items-center justify-between z-30 animate-in slide-in-from-top duration-200">
           <div className="w-full max-w-full flex flex-wrap items-center gap-3">
-            <span className="p-1 bg-white/20 rounded-full animate-ping shrink-0">
-              <ShieldAlert className="w-5 h-5 text-white" />
-            </span>
+            <ShieldAlert className="w-4 h-4 text-white shrink-0" />
             <div className="text-xs sm:text-sm flex-1 min-w-[200px]">
-              <strong className="font-black uppercase tracking-wider">
-                ⚠️ ALERTA INMEDIATA EN RUTA: {latestToastAlert.type.replace(/_/g, ' ')}
+              <strong className="font-bold uppercase tracking-wide">
+                Alerta en ruta ({String(latestToastAlert.type || 'ALERTA_RUTA').replace(/_/g, ' ')}):
               </strong>
               <span className="ml-2 opacity-95">
                 {latestToastAlert.description} — <b>{latestToastAlert.agentName}</b>
@@ -1016,13 +1356,13 @@ function GeoLatinaApplicationCore() {
                   setActivePrimaryModule('MAPA_GPS');
                   setShowAlertsDrawer(true);
                 }}
-                className="px-2.5 py-1 bg-white text-slate-950 font-bold text-xs rounded-lg shadow hover:bg-slate-100 transition-colors"
+                className="px-2.5 py-1 bg-white text-slate-950 font-semibold text-xs rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               >
-                Ver en Mapa
+                Ver detalle
               </button>
               <button
                 onClick={() => setLatestToastAlert(null)}
-                className="p-1 hover:bg-white/20 rounded text-xs"
+                className="p-1 hover:bg-white/20 rounded text-xs cursor-pointer"
               >
                 ✕
               </button>
@@ -1031,134 +1371,7 @@ function GeoLatinaApplicationCore() {
         </div>
       )}
 
-      {/* Sub-header Mode & Primary ERP/CRM Module Switcher Bar */}
-      <div className="w-full bg-slate-950/90 border-b border-slate-800/80 px-3 sm:px-4 py-2 shrink-0">
-        <div className="w-full max-w-full flex flex-wrap items-center justify-between text-xs gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-slate-400">
-            <span>Sesión activa: <strong className="text-amber-400">{currentUser.name}</strong> (<code className="text-slate-200">{latinaSession.usuario}</code>)</span>
-            <span className="text-slate-600">|</span>
-            <span>Perfil: <strong className="text-slate-200">{latinaSession.rol}</strong> ({currentUser.role})</span>
-            {canUserAccessTicConfig(latinaSession) && (
-              <>
-                <span className="text-slate-600">|</span>
-                <button
-                  type="button"
-                  onClick={openSysConfigModal}
-                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-300 font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                  title="Configuraciones de Conexiones — Área de TIC (Exclusivo Perfil ADMIN y Usuario XBRIONES)"
-                >
-                  <Settings className="w-3 h-3 text-amber-400" />
-                  <span>Conexiones TIC</span>
-                </button>
-              </>
-            )}
-            <span className="text-slate-600 hidden md:inline">|</span>
-            <span className="hidden md:inline text-emerald-400 font-semibold">
-              Bitácora Hoy: {auditLogs.length} eventos
-            </span>
-          </div>
-
-          {/* Navegación Principal de Módulos ERP/CRM + Controles de Vista */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="tablist"
-              aria-label="Módulos Principales GEOLATINA ERP/CRM"
-              className="flex flex-wrap items-center bg-slate-900 rounded-lg p-0.5 border border-slate-700/80 gap-0.5"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activePrimaryModule === 'MAPA_GPS'}
-                onClick={() => setActivePrimaryModule('MAPA_GPS')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  activePrimaryModule === 'MAPA_GPS'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <MapIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>🗺️ Mapa y Control Satelital</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activePrimaryModule === 'CLIENTES_ANALISIS_12M'}
-                onClick={() => setActivePrimaryModule('CLIENTES_ANALISIS_12M')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  activePrimaryModule === 'CLIENTES_ANALISIS_12M'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>👥 Mis Clientes y Análisis Comercial</span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activePrimaryModule === 'COBRANZAS_CARTERA'}
-                onClick={() => setActivePrimaryModule('COBRANZAS_CARTERA')}
-                className={`px-2.5 py-1 rounded-md text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                  activePrimaryModule === 'COBRANZAS_CARTERA'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800'
-                }`}
-              >
-                <CreditCard className="w-3.5 h-3.5 shrink-0" />
-                <span>💳 Facturas por Vencer y Seguimiento de Cobros</span>
-              </button>
-            </div>
-
-            <button
-              onClick={() => setShowProductionVisitModal(true)}
-              className="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/50 text-emerald-300 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>➕ Registrar / Cerrar Visita</span>
-            </button>
-            <button
-              onClick={() => setNativePdfMode('ACTIVIDADES_EJECUTIVO')}
-              className="px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold transition-colors cursor-pointer"
-            >
-              📄 Vista Previa PDF A4
-            </button>
-            <div className="flex items-center bg-slate-900 rounded-lg p-0.5 border border-slate-800">
-              <button
-                onClick={() => {
-                  setActivePrimaryModule('MAPA_GPS');
-                  setPreviewMode('dashboard');
-                }}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                  activePrimaryModule === 'MAPA_GPS' && shouldShowDashboard
-                    ? 'bg-sky-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>Panel Central</span>
-              </button>
-              <button
-                onClick={() => {
-                  setActivePrimaryModule('MAPA_GPS');
-                  setPreviewMode('mobile');
-                }}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer ${
-                  activePrimaryModule === 'MAPA_GPS' && !shouldShowDashboard
-                    ? 'bg-sky-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>Móvil Agente</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Módulo 1 ERP/CRM: Barra Superior de Filtro Jerárquico en Cascada (Roll-Up & Drill-Down) */}
+      {/* Barra Ligera y Colapsable de Filtros de Alcance ERP */}
       <HierarchyCascadeBar
         roleName={latinaSession.rol}
         hierarchyLevel={effectiveCascade.hierarchyLevel}
@@ -1178,9 +1391,17 @@ function GeoLatinaApplicationCore() {
         }
       />
 
+      {/* Hub de Control Vital — Dinámico por perfil activo, accionable en 1 clic y colapsable */}
+      <VitalControlHubBar
+        hubResult={vitalHubResult}
+        activeUsername={latinaSession.usuario}
+        isMobileAgentMode={!shouldShowDashboard}
+        onCardAction={handleVitalHubCardAction}
+      />
+
       {/* Main View Display (Responsive Layout supporting TOP_BAR, LEFT_SIDEBAR, RIGHT_SIDEBAR) */}
       <div
-        className={`flex-1 w-full max-w-full min-h-[calc(100dvh-168px)] flex ${
+        className={`flex-1 w-full max-w-full min-h-[calc(100dvh-108px)] flex ${
           uiConfig.navPosition === 'LEFT_SIDEBAR'
             ? 'flex-col lg:flex-row'
             : uiConfig.navPosition === 'RIGHT_SIDEBAR'
@@ -1189,55 +1410,65 @@ function GeoLatinaApplicationCore() {
         }`}
       >
         {(uiConfig.navPosition === 'LEFT_SIDEBAR' || uiConfig.navPosition === 'RIGHT_SIDEBAR') && (
-          <aside className="w-full lg:w-64 bg-slate-950/90 border-b lg:border-b-0 lg:border-x border-slate-800 p-4 space-y-3 shrink-0">
-            <div className="text-[11px] font-black uppercase tracking-wider text-amber-400">
+          <aside className="w-full lg:w-64 bg-white dark:bg-slate-900 border-b lg:border-b-0 lg:border-x border-slate-200 dark:border-slate-800 p-4 space-y-3 shrink-0">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
               Navegación Rápida ({uiConfig.navPosition === 'LEFT_SIDEBAR' ? 'Lateral Izq.' : 'Lateral Der.'})
             </div>
             <div className="space-y-1.5 text-xs">
-              <button
-                onClick={() => {
-                  setActivePrimaryModule('MAPA_GPS');
-                  setPreviewMode('dashboard');
-                }}
-                className="w-full text-left px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 font-semibold border border-slate-800"
-              >
-                🖥️ Panel Central de Control
-              </button>
-              <button
-                onClick={() => setActivePrimaryModule('CLIENTES_ANALISIS_12M')}
-                className="w-full text-left px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-emerald-300 font-semibold border border-slate-800"
-              >
-                👥 Mis Clientes y Análisis Comercial (12M)
-              </button>
-              <button
-                onClick={() => setActivePrimaryModule('COBRANZAS_CARTERA')}
-                className="w-full text-left px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-sky-300 font-semibold border border-slate-800"
-              >
-                💳 Facturas por Vencer y Cobranzas
-              </button>
-              <button
-                onClick={() => {
-                  setActivePrimaryModule('MAPA_GPS');
-                  setPreviewMode('mobile');
-                }}
-                className="w-full text-left px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 font-semibold border border-slate-800"
-              >
-                📱 Rutero Móvil Ejecutivo
-              </button>
-              <button
-                onClick={() => setNativePdfMode('ACTIVIDADES_EJECUTIVO')}
-                className="w-full text-left px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-amber-300 font-semibold border border-slate-800"
-              >
-                📄 Reporte Ejecutivo PDF A4
-              </button>
+              {activePermissions.mapaSatelital && (
+                <button
+                  onClick={() => {
+                    setActivePrimaryModule('MAPA_GPS');
+                    setPreviewMode('dashboard');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Panel Central de Control
+                </button>
+              )}
+              {activePermissions.clientesAnalisis && (
+                <button
+                  onClick={() => setActivePrimaryModule('CLIENTES_ANALISIS_12M')}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-300 font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Mis Clientes y Análisis Comercial
+                </button>
+              )}
+              {activePermissions.facturasCobros && (
+                <button
+                  onClick={() => setActivePrimaryModule('COBRANZAS_CARTERA')}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Facturas por Vencer y Cobros
+                </button>
+              )}
+              {activePermissions.mapaSatelital && activePermissions.modoMovilAgente && (
+                <button
+                  onClick={() => {
+                    setActivePrimaryModule('MAPA_GPS');
+                    setPreviewMode('mobile');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Rutero Móvil Ejecutivo
+                </button>
+              )}
+              {activePermissions.informesPdf && (
+                <button
+                  onClick={() => setNativePdfMode('ACTIVIDADES_EJECUTIVO')}
+                  className="w-full text-left px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-amber-700 dark:text-amber-300 font-semibold border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Reporte Ejecutivo PDF A4
+                </button>
+              )}
             </div>
           </aside>
         )}
 
-        <main className="flex-1 w-full max-w-full min-h-[calc(100dvh-168px)] flex flex-col min-w-0 p-0 m-0">
+        <main className="flex-1 w-full max-w-full min-h-[calc(100dvh-108px)] flex flex-col min-w-0 p-0 m-0">
           {activePrimaryModule === 'CLIENTES_ANALISIS_12M' ? (
             <CommercialPortfolioAnalysisView
-              clients={cascadeFilteredClients}
+              clients={cascadeAvailableClients}
               selectedClientId={effectiveCascade.effectiveClientId}
               onSelectClient={(clientId) =>
                 setCascadeFilter((prev) => ({ ...prev, clientId }))
@@ -1245,14 +1476,24 @@ function GeoLatinaApplicationCore() {
               committedOpportunities={committedOpportunities}
               onScheduleOpportunityCommitment={handleScheduleOpportunityCommitment}
               onNavigateToClientOnMap={handleNavigateToClientOnMap}
+              invoices={cascadeFilteredInvoices}
+              currentUserName={currentUser.name}
+              currentUserRole={latinaSession.rol}
+              onRegisterInvoiceFollowUp={handleRegisterInvoiceFollowUp}
+              onUpdateClientPhone={handleUpdateClientPhone}
+              onOpenRegisterVisitModal={() => setShowProductionVisitModal(true)}
+              externalOpenIntelligenceRequest={intelligenceOpenRequest}
             />
           ) : activePrimaryModule === 'COBRANZAS_CARTERA' ? (
             <ReceivablesCollectionsView
               invoices={cascadeFilteredInvoices}
+              clients={clientPortfolio}
               scopeLabel={`${latinaSession.rol} — ${currentUser.name}`}
               currentUserName={currentUser.name}
               currentUserRole={latinaSession.rol}
               onRegisterInvoiceFollowUp={handleRegisterInvoiceFollowUp}
+              onUpdateClientPhone={handleUpdateClientPhone}
+              externalFilterRequest={receivablesFilterRequest}
             />
           ) : shouldShowDashboard ? (
             <AdminSupervisorDashboard
@@ -1375,6 +1616,64 @@ function GeoLatinaApplicationCore() {
         auditLogs={auditLogs}
         fraudAlerts={gpsFraudAlerts}
         onClose={() => setNativePdfMode(null)}
+      />
+
+      {/* Modal Resumen Ejecutivo Consolidado (alcance jerárquico ERP en tiempo real) */}
+      <ExecutiveSummaryModal
+        isOpen={showExecutiveSummaryModal}
+        data={executiveSummaryData}
+        activePermissions={activePermissions}
+        onClose={() => setShowExecutiveSummaryModal(false)}
+        onNavigateToReceivables={(filter) => {
+          setReceivablesFilterRequest({ filter: filter || 'ALL', token: Date.now() });
+          setActivePrimaryModule('COBRANZAS_CARTERA');
+        }}
+        onNavigateToCommercialAnalysis={() => {
+          setActivePrimaryModule('CLIENTES_ANALISIS_12M');
+        }}
+        onOpenAlertsOrFraud={() => {
+          setShowCriticalAlertsModal(true);
+        }}
+        onOpenPdfPreview={() => setNativePdfMode('ACTIVIDADES_EJECUTIVO')}
+        onOpenUiBuilder={() => openUiBuilderModal()}
+      />
+
+      {/* Modal Estado de Plataforma (ERP LatinaSoft, Google Maps 4-APIs, Telemetría GPS Flota) */}
+      <PlatformStatusModal
+        isOpen={showPlatformStatusModal}
+        data={platformStatusData}
+        activePermissions={activePermissions}
+        onClose={() => setShowPlatformStatusModal(false)}
+        onOpenTicConfig={() => openSysConfigModal()}
+        onOpenAuditHistory={() => openAuditHistoryModal()}
+      />
+
+      {/* Modal Centro de Alertas Críticas (Anti-Fraude GPS + Operativas en Ruta reconciliadas) */}
+      <CriticalAlertsModal
+        isOpen={showCriticalAlertsModal}
+        summary={unifiedCriticalAlerts}
+        activePermissions={activePermissions}
+        onClose={() => setShowCriticalAlertsModal(false)}
+        onFocusOnMap={(executiveId, lat, lng) => {
+          if (agents[executiveId]) {
+            setSelectedAgentId(executiveId);
+          }
+          setActivePrimaryModule('MAPA_GPS');
+          setPreviewMode('dashboard');
+          handleRecordGPSPoint(
+            agents[executiveId] ? executiveId : selectedAgentId,
+            lat,
+            lng,
+            0,
+            3,
+            'Coordenada auditada desde Centro de Alertas Críticas'
+          );
+        }}
+        onAcknowledgeFraudAlert={(fraudAlertId) => acknowledgeGpsFraudAlert(fraudAlertId)}
+        onResolveOperationalAlert={(operationalAlertId) => handleResolveAlert(operationalAlertId)}
+        onOpenFraudPdfReport={() => setNativePdfMode('ALERTAS_UBICACION_GPS')}
+        onOpenFraudSimulatorModal={() => openGpsFraudDrawer()}
+        onOpenAuditHistory={() => openAuditHistoryModal()}
       />
 
       {/* Módulo Producción: Registro Real de Visita en Ubicación Actual */}

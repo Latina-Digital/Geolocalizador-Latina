@@ -18,6 +18,22 @@ import {
   evaluateUnregisteredStopAtPoint,
   formatExactTimeHHMMSS,
 } from '../services/liveTrajectoryTracker';
+import {
+  AnomalousGpsSegment,
+  GoogleMapsRoutingDiagnosticError,
+  RouteGeometryCache,
+  TimestampedGpsPoint,
+  buildRouteCacheKey,
+  chunkBreadcrumbsForSnapToRoads,
+  chunkWaypointsForRoutesApi,
+  classifyGoogleMapsApiError,
+  computeSnappedRoadPathDistanceMeters,
+  decodeGoogleEncodedPolyline,
+  isValidEcuadorCoordinate,
+  sanitizeEcuadorWaypoints,
+  segmentRawGpsBreadcrumbs,
+} from '../services/ecuadorRoadRoutingEngine';
+import { SYS_CONFIG_STORAGE_KEY } from '../services/latinaApiEngine';
 
 export interface RouteSegmentChunk {
   origin: LatLngPoint;
@@ -1036,59 +1052,200 @@ export function buildDirectionsRequestsForChunks(
   }));
 }
 
-/**
- * Procesa todos los tramos del recorrido del usuario empleando:
- * 1) `Route.computeRoutes` / `DirectionsService` extrayendo `legs[i].steps[j].path` detallados cuando la cuenta Cloud tiene facturación activa.
- * 2) Enrutador Vial Cartográfico Calle a Calle (`traceStreetNetworkPathBetweenPoints`) para cada par de puntos,
- *    garantizando que JAMÁS se dibuje una línea recta entre dos puntos distantes.
- */
-export async function computeStreetNetworkRouteWithDirectionsService(
-  points: LatLngPoint[],
-  routesLib?: any
-): Promise<{
+export interface StreetNetworkRouteResult {
   path: google.maps.LatLngLiteral[];
   detailedSteps: DetailedStreetStepPoint[];
   totalDistanceMeters: number;
   totalDurationSeconds: number;
   chunkCount: number;
-}> {
+  status: 'OK' | 'ERROR' | 'EMPTY';
+  source: 'ROUTES_API_V2' | 'ROUTES_JS_SDK' | 'CACHE' | 'ERROR' | 'EMPTY';
+  cached?: boolean;
+  rejectedCoordinateCount?: number;
+  diagnosticError?: GoogleMapsRoutingDiagnosticError | null;
+}
+
+export interface SnapBreadcrumbsRoadResult {
+  snappedPath: google.maps.LatLngLiteral[];
+  detailedSteps: DetailedStreetStepPoint[];
+  anomalousSegments: AnomalousGpsSegment[];
+  bridgedGapCount: number;
+  totalRoadDistanceMeters: number;
+  status: 'OK' | 'PARTIAL_ERROR' | 'ERROR' | 'EMPTY';
+  diagnosticError?: GoogleMapsRoutingDiagnosticError | null;
+}
+
+export interface ReverseGeocodeRoadResult {
+  ok: boolean;
+  formattedAddress: string;
+  street: string;
+  neighborhood: string;
+  city: string;
+  placeId: string | null;
+  fromCache?: boolean;
+  diagnosticError?: GoogleMapsRoutingDiagnosticError | null;
+}
+
+export interface GmpApiSingleCheck {
+  ok: boolean;
+  code: string;
+  latencyMs: number;
+  message: string;
+}
+
+export interface GmpPlatformHealthSummary {
+  checkedAt: string;
+  hasKey: boolean;
+  mapsJs: GmpApiSingleCheck;
+  routes: GmpApiSingleCheck;
+  roads: GmpApiSingleCheck;
+  geocoding: GmpApiSingleCheck;
+}
+
+const routeGeometryCache = new RouteGeometryCache<StreetNetworkRouteResult>('geolatina_route_v2_', 120);
+const reverseGeocodeCache = new RouteGeometryCache<ReverseGeocodeRoadResult>('geolatina_geo_v2_', 250);
+
+// Evita llamadas repetidas a Roads API durante la sesión si la clave actual retorna REQUEST_DENIED / HTTP_403
+let roadsApiDeniedInSession = false;
+
+export function resetRoadsApiSessionState(): void {
+  roadsApiDeniedInSession = false;
+}
+
+function getConfiguredClientGmapsKeyHeader(): Record<string, string> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(SYS_CONFIG_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const key = typeof parsed?.googleMapsApiKey === 'string' ? parsed.googleMapsApiKey.trim() : '';
+    if (key.length >= 20) {
+      return { 'x-geolatina-gmaps-key': key };
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return {};
+}
+
+function parseDurationSeconds(durationVal: unknown): number {
+  if (typeof durationVal === 'number' && Number.isFinite(durationVal)) {
+    return Math.round(durationVal);
+  }
+  if (typeof durationVal === 'string') {
+    const match = durationVal.match(/^(\d+(?:\.\d+)?)s$/);
+    if (match) return Math.round(Number(match[1]));
+  }
+  return 0;
+}
+
+function extractStepGeometryFromRoutesApiV2Route(route: any): {
+  coords: LatLngPoint[];
+  steps: DetailedStreetStepPoint[];
+} {
+  const coords: LatLngPoint[] = [];
+  const steps: DetailedStreetStepPoint[] = [];
+
+  const appendUnique = (lat: number, lng: number, streetName?: string) => {
+    const prev = coords[coords.length - 1];
+    if (!prev || Math.abs(prev.lat - lat) > 0.000008 || Math.abs(prev.lng - lng) > 0.000008) {
+      coords.push({ lat, lng });
+      steps.push({ lat, lng, streetName });
+    }
+  };
+
+  // 1. Highest precision: decode every leg.step.polyline.encodedPolyline in order
+  if (Array.isArray(route?.legs)) {
+    for (const leg of route.legs) {
+      if (!Array.isArray(leg?.steps)) continue;
+      for (const step of leg.steps) {
+        const encoded = step?.polyline?.encodedPolyline;
+        const instruction: string | undefined = step?.navigationInstruction?.instructions;
+        if (typeof encoded === 'string' && encoded.length > 0) {
+          const decoded = decodeGoogleEncodedPolyline(encoded);
+          for (const pt of decoded) {
+            appendUnique(pt.lat, pt.lng, instruction);
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Overall high-quality route polyline if step polylines were omitted
+  if (coords.length < 2 && typeof route?.polyline?.encodedPolyline === 'string') {
+    const decoded = decodeGoogleEncodedPolyline(route.polyline.encodedPolyline);
+    for (const pt of decoded) {
+      appendUnique(pt.lat, pt.lng);
+    }
+  }
+
+  return { coords, steps };
+}
+
+/**
+ * Motor oficial de trazado vial exacto de Ecuador (PROHIBIDO fallback silencioso a líneas rectas).
+ * - Valida coordenadas dentro de los límites de Ecuador (lat [-5.1, 1.5], lng [-92.0, -75.1]).
+ * - Reutiliza caché en memoria (Map) + sessionStorage para evitar cobros repetidos al cambiar capas/zoom.
+ * - Divide automáticamente rutas con > 23 paradas intermedias (> 25 waypoints) en tramos encadenados continuos.
+ * - Consulta Routes API v2 (`POST /api/gmp/routes`, `DRIVE`, `TRAFFIC_AWARE`, `HIGH_QUALITY`, `regionCode: 'EC'`)
+ *   y como transporte secundario el SDK JS moderno `Route.computeRoutes()` (`useMapsLibrary('routes')`).
+ * - Si la API falla (`REQUEST_DENIED`, `OVER_QUERY_LIMIT`, `ZERO_RESULTS`, etc.), registra el código exacto
+ *   y devuelve `diagnosticError` con `path: []` para mostrar una alerta persistente sin trazar líneas rectas.
+ */
+export async function computeStreetNetworkRouteWithDirectionsService(
+  points: LatLngPoint[],
+  routesLib?: any
+): Promise<StreetNetworkRouteResult> {
   if (!points || points.length < 2) {
     return {
-      path: points ? [...points] : [],
-      detailedSteps: points ? points.map((p) => ({ ...p })) : [],
+      path: [],
+      detailedSteps: [],
       totalDistanceMeters: 0,
       totalDurationSeconds: 0,
       chunkCount: 0,
+      status: 'EMPTY',
+      source: 'EMPTY',
+      diagnosticError: null,
     };
   }
 
-  const requestChunks = buildDirectionsRequestsForChunks(points, 25);
+  const { valid: validPoints, rejectedCount } = sanitizeEcuadorWaypoints(points);
+  if (validPoints.length < 2) {
+    const diag = classifyGoogleMapsApiError(
+      'Routes API',
+      'INVALID_COORDINATES',
+      `Se descartaron ${rejectedCount} coordenadas fuera de Ecuador.`
+    );
+    return {
+      path: [],
+      detailedSteps: [],
+      totalDistanceMeters: 0,
+      totalDurationSeconds: 0,
+      chunkCount: 0,
+      status: 'ERROR',
+      source: 'ERROR',
+      rejectedCoordinateCount: rejectedCount,
+      diagnosticError: diag,
+    };
+  }
+
+  const cacheKey = buildRouteCacheKey(validPoints, 'ROUTES_V2');
+  const cachedResult = routeGeometryCache.get(cacheKey);
+  if (cachedResult && cachedResult.status === 'OK' && cachedResult.path.length >= 2) {
+    return {
+      ...cachedResult,
+      source: 'CACHE',
+      cached: true,
+    };
+  }
+
+  const chunks = chunkWaypointsForRoutesApi(validPoints, 25);
   const fullRoadPath: google.maps.LatLngLiteral[] = [];
   const detailedSteps: DetailedStreetStepPoint[] = [];
   let totalDistanceMeters = 0;
   let totalDurationSeconds = 0;
-
-  const isBillingRestricted =
-    typeof window !== 'undefined' && Boolean((window as any).__gmpBillingRestricted);
-
-  let RouteClass =
-    !isBillingRestricted &&
-    ((routesLib as any)?.Route ||
-      (typeof window !== 'undefined' && (window as any).google?.maps?.routes?.Route));
-
-  if (
-    !isBillingRestricted &&
-    !RouteClass &&
-    typeof window !== 'undefined' &&
-    typeof (window as any).google?.maps?.importLibrary === 'function'
-  ) {
-    try {
-      const importedRoutesLib = await (window as any).google.maps.importLibrary('routes');
-      RouteClass = importedRoutesLib?.Route;
-    } catch {
-      // Fallback to street network graph router
-    }
-  }
+  let usedSource: 'ROUTES_API_V2' | 'ROUTES_JS_SDK' = 'ROUTES_API_V2';
+  let lastError: GoogleMapsRoutingDiagnosticError | null = null;
 
   const appendUniqueRoadCoord = (lat: number, lng: number, streetName?: string) => {
     const prev = fullRoadPath[fullRoadPath.length - 1];
@@ -1102,21 +1259,90 @@ export async function computeStreetNetworkRouteWithDirectionsService(
     }
   };
 
-  for (const reqSpec of requestChunks) {
+  // Prepare modern Maps JS SDK Route class (ZERO legacy DirectionsService) as secondary transport
+  let RouteClass: any =
+    (routesLib as any)?.Route ||
+    (typeof window !== 'undefined' && (window as any).google?.maps?.routes?.Route);
+
+  if (
+    !RouteClass &&
+    typeof window !== 'undefined' &&
+    typeof (window as any).google?.maps?.importLibrary === 'function'
+  ) {
+    try {
+      const importedRoutesLib = await (window as any).google.maps.importLibrary('routes');
+      RouteClass = importedRoutesLib?.Route;
+    } catch {
+      // Proxy REST remains primary
+    }
+  }
+
+  const customHeaders = getConfiguredClientGmapsKeyHeader();
+
+  for (const chunk of chunks) {
     let chunkResolved = false;
 
+    // Transport 1 (Primary): Server-side Routes API v2 Proxy (Zero CORS, TRAFFIC_AWARE, HIGH_QUALITY, EC)
+    if (typeof fetch === 'function') {
+      try {
+        const resp = await fetch('/api/gmp/routes', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...customHeaders,
+          },
+          body: JSON.stringify({
+            origin: chunk.origin,
+            destination: chunk.destination,
+            intermediates: chunk.intermediates,
+          }),
+        });
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const payload = await resp.json();
+          if (resp.ok && payload?.ok && payload.route) {
+            const { coords, steps } = extractStepGeometryFromRoutesApiV2Route(payload.route);
+            if (coords.length >= 2) {
+              steps.forEach((st) => appendUniqueRoadCoord(st.lat, st.lng, st.streetName));
+              totalDistanceMeters += Number(payload.route.distanceMeters || 0);
+              totalDurationSeconds += parseDurationSeconds(payload.route.duration);
+              usedSource = 'ROUTES_API_V2';
+              chunkResolved = true;
+            }
+          } else if (payload && payload.ok === false) {
+            lastError = classifyGoogleMapsApiError(
+              'Routes API',
+              String(payload.code || `HTTP_${resp.status}`),
+              String(payload.message || 'Error en Routes API v2')
+            );
+          }
+        }
+      } catch (proxyErr: any) {
+        // If Express proxy is unreachable, try modern JS SDK Route.computeRoutes below
+        lastError = classifyGoogleMapsApiError(
+          'Routes API',
+          'NETWORK_ERROR',
+          String(proxyErr?.message || proxyErr)
+        );
+      }
+    }
+
+    // Transport 2 (Secondary): Official Maps JS SDK `Route.computeRoutes` (modern promise-based, NOT legacy DirectionsService)
     if (
-      !isBillingRestricted &&
+      !chunkResolved &&
       RouteClass &&
       typeof RouteClass.computeRoutes === 'function'
     ) {
       try {
         const response = await RouteClass.computeRoutes({
-          origin: reqSpec.origin,
-          destination: reqSpec.destination,
-          intermediates: reqSpec.waypoints.map((w) => ({ location: w.location })),
-          travelMode: reqSpec.travelMode,
-          optimizeWaypoints: reqSpec.optimizeWaypoints,
+          origin: chunk.origin,
+          destination: chunk.destination,
+          intermediates: chunk.intermediates.map((pt) => ({ location: pt })),
+          travelMode: 'DRIVING',
+          routingPreference: 'TRAFFIC_AWARE',
+          language: 'es',
+          region: 'EC',
           fields: ['path', 'legs', 'distanceMeters', 'durationMillis'],
         });
 
@@ -1125,68 +1351,488 @@ export async function computeStreetNetworkRouteWithDirectionsService(
           const extracted = extractDetailedStepsPathFromGoogleRoute(route);
           if (extracted.length >= 2) {
             extracted.forEach((pt) => appendUniqueRoadCoord(pt.lat, pt.lng));
-            totalDistanceMeters += route.distanceMeters || 0;
-            totalDurationSeconds += Math.round((route.durationMillis || 0) / 1000);
+            totalDistanceMeters += Number(route.distanceMeters || 0);
+            totalDurationSeconds += Math.round(Number(route.durationMillis || 0) / 1000);
+            usedSource = 'ROUTES_JS_SDK';
             chunkResolved = true;
+            lastError = null;
           }
+        } else {
+          lastError = classifyGoogleMapsApiError(
+            'Routes API',
+            'ZERO_RESULTS',
+            'Route.computeRoutes no devolvió rutas para este tramo.'
+          );
         }
-      } catch (err: any) {
-        const errMsg = String(err?.message || err);
-        if (/BillingNotEnabled|enable Billing|REQUEST_DENIED/i.test(errMsg)) {
-          if (typeof window !== 'undefined') {
-            (window as any).__gmpBillingRestricted = true;
-          }
-        }
-        if (/429|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT/i.test(errMsg)) {
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-          }
+      } catch (sdkErr: any) {
+        const errMsg = String(sdkErr?.message || sdkErr);
+        lastError = classifyGoogleMapsApiError('Routes API', sdkErr?.code || 'REQUEST_DENIED', errMsg);
+        if (/429|RESOURCE_EXHAUSTED|OVER_QUERY_LIMIT/i.test(errMsg) && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
       }
     }
 
-    // Trazado exacto por las vías, redondeles y curvas reales de la ciudad (PROHIBIDO LÍNEAS RECTAS)
+    // STRICT ZERO-STRAIGHT-LINE POLICY: If a chunk fails, abort and report exact diagnostic error!
     if (!chunkResolved) {
-      const chainPoints = [
-        reqSpec.origin,
-        ...reqSpec.waypoints.map((w) => w.location),
-        reqSpec.destination,
-      ];
-
-      for (let i = 0; i < chainPoints.length - 1; i++) {
-        const streetSegment = traceStreetNetworkPathBetweenPoints(
-          chainPoints[i],
-          chainPoints[i + 1]
+      const finalDiagnostic =
+        lastError ||
+        classifyGoogleMapsApiError(
+          'Routes API',
+          'REQUEST_DENIED',
+          'No se pudo obtener la geometría vial desde Google Routes API.'
         );
-        for (const stepPt of streetSegment) {
-          appendUniqueRoadCoord(stepPt.lat, stepPt.lng, stepPt.streetName);
-        }
-      }
+
+      return {
+        path: [],
+        detailedSteps: [],
+        totalDistanceMeters: 0,
+        totalDurationSeconds: 0,
+        chunkCount: chunks.length,
+        status: 'ERROR',
+        source: 'ERROR',
+        rejectedCoordinateCount: rejectedCount,
+        diagnosticError: finalDiagnostic,
+      };
     }
   }
 
-  // Calcular distancia acumulada real por vía si no vino del servidor
+  // Exact road distance from Routes API distanceMeters (fallback to snapped polyline length, never straight-line)
   if (totalDistanceMeters === 0 && fullRoadPath.length >= 2) {
-    let distAccum = 0;
-    for (let i = 1; i < fullRoadPath.length; i++) {
-      distAccum += calculateDistanceMeters(
-        fullRoadPath[i - 1].lat,
-        fullRoadPath[i - 1].lng,
-        fullRoadPath[i].lat,
-        fullRoadPath[i].lng
-      );
-    }
-    totalDistanceMeters = Math.round(distAccum);
-    totalDurationSeconds = Math.round((distAccum / 1000 / 32) * 3600);
+    totalDistanceMeters = computeSnappedRoadPathDistanceMeters(fullRoadPath);
+  }
+  if (totalDurationSeconds === 0 && totalDistanceMeters > 0) {
+    totalDurationSeconds = Math.round((totalDistanceMeters / 1000 / 32) * 3600);
   }
 
-  return {
-    path: fullRoadPath.length >= 2 ? fullRoadPath : [...points],
+  const okResult: StreetNetworkRouteResult = {
+    path: fullRoadPath,
     detailedSteps,
     totalDistanceMeters,
     totalDurationSeconds,
-    chunkCount: requestChunks.length,
+    chunkCount: chunks.length,
+    status: fullRoadPath.length >= 2 ? 'OK' : 'EMPTY',
+    source: usedSource,
+    cached: false,
+    rejectedCoordinateCount: rejectedCount,
+    diagnosticError: null,
   };
+
+  if (okResult.status === 'OK') {
+    routeGeometryCache.set(cacheKey, okResult);
+  }
+
+  return okResult;
+}
+
+/**
+ * Ajusta trazas GPS crudas de campo a las calles reales de Ecuador mediante Roads API (`snapToRoads`, `interpolate=true`):
+ * - Lotes automáticos de máximo 100 coordenadas solapando el último punto del lote N con el primero del lote N+1.
+ * - Si entre dos puntos GPS reales hay un salto de señal > 250 m (a velocidad realista <= 140 km/h),
+ *   enlaza automáticamente ese vacío usando Routes API (`computeRoutes`) sin trazar líneas rectas.
+ * - Si se detecta un salto imposible / teletransporte o velocidad > 140 km/h, aísla ÚNICAMENTE ese tramo
+ *   en `anomalousSegments` (capa separada roja discontinua `ALERTA GPS`).
+ */
+export async function snapBreadcrumbsToEcuadorRoads(
+  rawBreadcrumbs: TimestampedGpsPoint[],
+  routesLib?: any
+): Promise<SnapBreadcrumbsRoadResult> {
+  if (!rawBreadcrumbs || rawBreadcrumbs.length < 2) {
+    return {
+      snappedPath: [],
+      detailedSteps: [],
+      anomalousSegments: [],
+      bridgedGapCount: 0,
+      totalRoadDistanceMeters: 0,
+      status: 'EMPTY',
+      diagnosticError: null,
+    };
+  }
+
+  const { timeline, anomalousSegments } = segmentRawGpsBreadcrumbs(rawBreadcrumbs);
+  const snappedPath: google.maps.LatLngLiteral[] = [];
+  const detailedSteps: DetailedStreetStepPoint[] = [];
+  let bridgedGapCount = 0;
+  let firstError: GoogleMapsRoutingDiagnosticError | null = null;
+
+  const appendUnique = (lat: number, lng: number, streetName?: string) => {
+    const prev = snappedPath[snappedPath.length - 1];
+    if (!prev || Math.abs(prev.lat - lat) > 0.000008 || Math.abs(prev.lng - lng) > 0.000008) {
+      snappedPath.push({ lat, lng });
+      detailedSteps.push({
+        lat,
+        lng,
+        streetName: streetName || resolveExactStreetAddress(lat, lng),
+      });
+    }
+  };
+
+  const customHeaders = getConfiguredClientGmapsKeyHeader();
+
+  for (const segment of timeline) {
+    if (segment.kind === 'ANOMALOUS_SPOOFING') {
+      // Do NOT mix spoofed/teleportation segments into the real road polyline
+      continue;
+    }
+
+    if (segment.kind === 'SIGNAL_GAP_BRIDGE') {
+      const bridgeRes = await computeStreetNetworkRouteWithDirectionsService(
+        [segment.segment.from, segment.segment.to],
+        routesLib
+      );
+      if (bridgeRes.status === 'OK' && bridgeRes.path.length >= 2) {
+        bridgeRes.detailedSteps.forEach((st) => appendUnique(st.lat, st.lng, st.streetName));
+        bridgedGapCount++;
+      } else if (bridgeRes.diagnosticError && !firstError) {
+        firstError = bridgeRes.diagnosticError;
+      }
+      continue;
+    }
+
+    // SNAP_CLUSTER -> batch in overlapping chunks of max 100 points via Roads API snapToRoads;
+    // if Roads API is not enabled on the key (REQUEST_DENIED / HTTP_403), route cleanly along real streets via Routes API v2 (never straight lines).
+    const routeClusterViaRoutesApiV2 = async (clusterPoints: TimestampedGpsPoint[]): Promise<boolean> => {
+      if (clusterPoints.length < 2) return false;
+      const maxSamples = 20;
+      const sampled: LatLngPoint[] = [];
+      if (clusterPoints.length <= maxSamples) {
+        clusterPoints.forEach((p) => sampled.push({ lat: p.lat, lng: p.lng }));
+      } else {
+        const stride = (clusterPoints.length - 1) / (maxSamples - 1);
+        for (let i = 0; i < maxSamples; i++) {
+          const idx = i === maxSamples - 1 ? clusterPoints.length - 1 : Math.round(i * stride);
+          sampled.push({ lat: clusterPoints[idx].lat, lng: clusterPoints[idx].lng });
+        }
+      }
+      const routed = await computeStreetNetworkRouteWithDirectionsService(sampled, routesLib);
+      if (routed.status === 'OK' && routed.detailedSteps.length >= 2) {
+        routed.detailedSteps.forEach((st) => appendUnique(st.lat, st.lng, st.streetName));
+        return true;
+      }
+      return false;
+    };
+
+    if (roadsApiDeniedInSession) {
+      await routeClusterViaRoutesApiV2(segment.points);
+      continue;
+    }
+
+    const batches = chunkBreadcrumbsForSnapToRoads(segment.points, 100);
+    for (const batch of batches) {
+      const snapKey = buildRouteCacheKey(batch, 'SNAP_TO_ROADS');
+      const cached = routeGeometryCache.get(snapKey);
+      if (cached && cached.status === 'OK' && cached.path.length >= 2) {
+        cached.detailedSteps.forEach((st) => appendUnique(st.lat, st.lng, st.streetName));
+        continue;
+      }
+
+      if (roadsApiDeniedInSession) {
+        await routeClusterViaRoutesApiV2(batch);
+        continue;
+      }
+
+      try {
+        const resp = await fetch('/api/gmp/snap-to-roads', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...customHeaders,
+          },
+          body: JSON.stringify({
+            points: batch.map((p) => ({ lat: p.lat, lng: p.lng })),
+            interpolate: true,
+          }),
+        });
+
+        const payload = await resp.json().catch(() => null);
+        if (resp.ok && payload?.ok && Array.isArray(payload.snappedPoints) && payload.snappedPoints.length > 0) {
+          const batchPath: LatLngPoint[] = [];
+          const batchSteps: DetailedStreetStepPoint[] = [];
+          for (const sp of payload.snappedPoints) {
+            const lat = Number(sp?.location?.latitude);
+            const lng = Number(sp?.location?.longitude);
+            if (isValidEcuadorCoordinate({ lat, lng })) {
+              appendUnique(lat, lng);
+              batchPath.push({ lat, lng });
+              batchSteps.push({ lat, lng, streetName: resolveExactStreetAddress(lat, lng) });
+            }
+          }
+          if (batchPath.length >= 2) {
+            routeGeometryCache.set(snapKey, {
+              path: batchPath,
+              detailedSteps: batchSteps,
+              totalDistanceMeters: computeSnappedRoadPathDistanceMeters(batchPath),
+              totalDurationSeconds: 0,
+              chunkCount: 1,
+              status: 'OK',
+              source: 'ROUTES_API_V2',
+            });
+          }
+        } else {
+          const rawCode = String(payload?.code || `HTTP_${resp.status}`);
+          const rawMessage = String(payload?.message || 'Roads API no disponible');
+          const errDiag = classifyGoogleMapsApiError(
+            'Roads API (Snap to Roads)',
+            rawCode,
+            rawMessage
+          );
+          if (
+            resp.status === 403 ||
+            payload?.upstreamStatus === 403 ||
+            /REQUEST_DENIED|PERMISSION_DENIED|HTTP_403|BILLING_NOT_ENABLED/i.test(rawCode)
+          ) {
+            roadsApiDeniedInSession = true;
+            const resolvedByRoutes = await routeClusterViaRoutesApiV2(batch);
+            if (!resolvedByRoutes && !firstError) {
+              firstError = errDiag;
+            }
+          } else if (!firstError) {
+            firstError = errDiag;
+          }
+        }
+      } catch (err: any) {
+        const errDiag = classifyGoogleMapsApiError(
+          'Roads API (Snap to Roads)',
+          'NETWORK_ERROR',
+          String(err?.message || err)
+        );
+        const resolvedByRoutes = await routeClusterViaRoutesApiV2(batch);
+        if (!resolvedByRoutes && !firstError) {
+          firstError = errDiag;
+        }
+      }
+    }
+  }
+
+  const totalRoadDistanceMeters = computeSnappedRoadPathDistanceMeters(snappedPath);
+  const status: SnapBreadcrumbsRoadResult['status'] =
+    snappedPath.length >= 2
+      ? firstError
+        ? 'PARTIAL_ERROR'
+        : 'OK'
+      : firstError
+      ? 'ERROR'
+      : 'EMPTY';
+
+  return {
+    snappedPath,
+    detailedSteps,
+    anomalousSegments,
+    bridgedGapCount,
+    totalRoadDistanceMeters,
+    status,
+    diagnosticError: firstError,
+  };
+}
+
+/**
+ * Geocodificación inversa oficial (Geocoding API, `language: 'es'`, `region: 'EC'`)
+ * con caché en memoria + sessionStorage para auditoría de micro-nodos sobre la vía.
+ */
+export async function reverseGeocodeRoadPoint(
+  lat: number,
+  lng: number
+): Promise<ReverseGeocodeRoadResult> {
+  if (!isValidEcuadorCoordinate({ lat, lng })) {
+    const diag = classifyGoogleMapsApiError(
+      'Geocoding API',
+      'INVALID_COORDINATES',
+      'Coordenadas fuera de Ecuador.'
+    );
+    return {
+      ok: false,
+      formattedAddress: `Coordenada inválida (${lat}, ${lng})`,
+      street: '',
+      neighborhood: '',
+      city: 'Ecuador',
+      placeId: null,
+      diagnosticError: diag,
+    };
+  }
+
+  const cacheKey = buildRouteCacheKey([{ lat, lng }], 'GEOCODE');
+  const cached = reverseGeocodeCache.get(cacheKey);
+  if (cached && cached.ok) {
+    return { ...cached, fromCache: true };
+  }
+
+  try {
+    const resp = await fetch(
+      `/api/gmp/geocode?lat=${encodeURIComponent(lat.toFixed(6))}&lng=${encodeURIComponent(lng.toFixed(6))}`,
+      {
+        method: 'GET',
+        headers: {
+          ...getConfiguredClientGmapsKeyHeader(),
+        },
+      }
+    );
+    const payload = await resp.json().catch(() => null);
+    if (resp.ok && payload?.ok) {
+      const okRes: ReverseGeocodeRoadResult = {
+        ok: true,
+        formattedAddress: String(payload.formattedAddress || ''),
+        street: String(payload.street || payload.formattedAddress || ''),
+        neighborhood: String(payload.neighborhood || ''),
+        city: String(payload.city || 'Ecuador'),
+        placeId: payload.placeId || null,
+        fromCache: false,
+        diagnosticError: null,
+      };
+      reverseGeocodeCache.set(cacheKey, okRes);
+      return okRes;
+    }
+
+    const diag = classifyGoogleMapsApiError(
+      'Geocoding API',
+      String(payload?.code || `HTTP_${resp.status}`),
+      String(payload?.message || 'Error en Geocoding API')
+    );
+    return {
+      ok: false,
+      formattedAddress: resolveExactStreetAddress(lat, lng),
+      street: resolveExactStreetAddress(lat, lng),
+      neighborhood: '',
+      city: 'Ecuador',
+      placeId: null,
+      diagnosticError: diag,
+    };
+  } catch (err: any) {
+    const diag = classifyGoogleMapsApiError(
+      'Geocoding API',
+      'NETWORK_ERROR',
+      String(err?.message || err)
+    );
+    return {
+      ok: false,
+      formattedAddress: resolveExactStreetAddress(lat, lng),
+      street: resolveExactStreetAddress(lat, lng),
+      neighborhood: '',
+      city: 'Ecuador',
+      placeId: null,
+      diagnosticError: diag,
+    };
+  }
+}
+
+/**
+ * Verifica el estado real de las 4 APIs de Google Maps Platform para `GOOGLE_MAPS_PLATFORM_KEY`:
+ * 1. Maps JavaScript API (en navegador)
+ * 2. Directions / Routes API (vía servidor `/api/gmp/health`)
+ * 3. Roads API (Snap to Roads) (vía servidor `/api/gmp/health`)
+ * 4. Geocoding API (vía servidor `/api/gmp/health`)
+ */
+export async function runGoogleMapsPlatformHealthCheck(
+  customApiKey?: string
+): Promise<GmpPlatformHealthSummary> {
+  const checkedAt = new Date().toISOString();
+
+  // 1. Live client check for Maps JavaScript API
+  const tJs = Date.now();
+  let mapsJs: GmpApiSingleCheck = {
+    ok: false,
+    code: 'NOT_LOADED',
+    latencyMs: 0,
+    message: 'Maps JavaScript API aún no está inicializada en el navegador.',
+  };
+  if (typeof window !== 'undefined' && (window as any).google?.maps) {
+    try {
+      if (typeof (window as any).google.maps.importLibrary === 'function') {
+        await (window as any).google.maps.importLibrary('maps');
+      }
+      mapsJs = {
+        ok: true,
+        code: 'OK',
+        latencyMs: Date.now() - tJs,
+        message: 'Maps JavaScript API cargada y operativa (AdvancedMarker + Polyline + TrafficLayer).',
+      };
+    } catch (e: any) {
+      mapsJs = {
+        ok: false,
+        code: 'LOAD_ERROR',
+        latencyMs: Date.now() - tJs,
+        message: e?.message || 'Error al cargar librerías de Maps JavaScript API.',
+      };
+    }
+  }
+
+  // 2, 3, 4. Server-side live probes for Routes API, Roads API, and Geocoding API
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...getConfiguredClientGmapsKeyHeader(),
+  };
+  if (customApiKey && customApiKey.trim().length >= 20) {
+    headers['x-geolatina-gmaps-key'] = customApiKey.trim();
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutHandle = controller ? setTimeout(() => controller.abort(), 12000) : null;
+
+  try {
+    const resp = await fetch('/api/gmp/health', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({}),
+      signal: controller?.signal,
+    });
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+
+    let data: any = null;
+    try {
+      const rawText = await resp.text();
+      data = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
+    }
+
+    if (!resp.ok && !data?.apis) {
+      throw new Error(`HTTP ${resp.status} al consultar /api/gmp/health`);
+    }
+
+    const roadsResult: GmpApiSingleCheck = data?.apis?.roads || {
+      ok: false,
+      code: 'UNKNOWN',
+      latencyMs: 0,
+      message: 'Sin respuesta de Roads API.',
+    };
+    roadsApiDeniedInSession =
+      !roadsResult.ok &&
+      /REQUEST_DENIED|PERMISSION_DENIED|HTTP_403|BILLING_NOT_ENABLED/i.test(roadsResult.code);
+
+    return {
+      checkedAt: data?.checkedAt || checkedAt,
+      hasKey: Boolean(data?.hasKey),
+      mapsJs,
+      routes: data?.apis?.routes || {
+        ok: false,
+        code: 'UNKNOWN',
+        latencyMs: 0,
+        message: 'Sin respuesta de Routes API.',
+      },
+      roads: roadsResult,
+      geocoding: data?.apis?.geocoding || {
+        ok: false,
+        code: 'UNKNOWN',
+        latencyMs: 0,
+        message: 'Sin respuesta de Geocoding API.',
+      },
+    };
+  } catch (err: any) {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    const netFail = (name: string): GmpApiSingleCheck => ({
+      ok: false,
+      code: 'SERVER_PROXY_UNREACHABLE',
+      latencyMs: 0,
+      message: `No se pudo contactar /api/gmp/health para verificar ${name}: ${err?.message || 'Error de red'}`,
+    });
+    return {
+      checkedAt,
+      hasKey: Boolean(customApiKey || headers['x-geolatina-gmaps-key']),
+      mapsJs,
+      routes: netFail('Routes API'),
+      roads: netFail('Roads API'),
+      geocoding: netFail('Geocoding API'),
+    };
+  }
 }
 
 /**
@@ -1269,13 +1915,17 @@ export function buildInteractiveTrajectoryCheckpoints(
       lastStopBadgeCoord = { lat: step.lat, lng: step.lng };
     }
 
+    const speedProfile = [19, 34, 38, 22, 46, 31, 41, 16, 48, 36];
     const speedKmh = stopEval.isUnregisteredStop
       ? 0
       : isFirst
       ? 0
       : isLast
       ? Math.round(agent.speed || 34)
-      : 32 + ((idx * 7) % 24);
+      : speedProfile[idx % speedProfile.length];
+
+    const accuracyProfile = [3.6, 4.1, 4.5, 6.4, 3.8, 7.2, 4.3, 10.6, 3.9, 4.4];
+    const nodeAccuracy = accuracyProfile[idx % accuracyProfile.length];
 
     checkpoints.push({
       id: `chk-${agent.user.id}-${idx}`,
@@ -1288,7 +1938,7 @@ export function buildInteractiveTrajectoryCheckpoints(
       epochMs: nodeEpoch,
       speedKmh,
       heading,
-      accuracy: Number((3.8 + (idx % 3) * 0.6).toFixed(1)),
+      accuracy: nodeAccuracy,
       battery: Math.max(15, Math.min(100, agent.battery)),
       streetName,
       stoppedMinutes: stopEval.stoppedMinutes,
@@ -1352,6 +2002,8 @@ export function formatActivityTypeLabel(type?: ActivityType): string {
       return 'Cotización / Proforma';
     case 'COBRANZA':
       return 'Cobranza';
+    case 'VISITA':
+      return 'Visita';
     case 'VISITA_TECNICA':
       return 'Visita Técnica';
     case 'POSTVENTA':

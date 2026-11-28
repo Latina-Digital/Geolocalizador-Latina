@@ -1,22 +1,44 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
   --geolatina-primary: #0A2540;
   --geolatina-secondary: #F59E0B;
   --geolatina-accent-red: #D32F2F;
-  --geolatina-page-bg: #070d1e;
-  --geolatina-card-bg: #0f172a;
-  --geolatina-text: #f1f5f9;
+  --geolatina-page-bg: #F8FAFC;
+  --geolatina-card-bg: #FFFFFF;
+  --geolatina-text: #0F172A;
   --geolatina-font-size: 16px;
   --geolatina-radius: 0.75rem;
   --geolatina-font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 
+  /* Semantic Theme Surfaces (Light Default) */
+  --geo-surface-page: #F8FAFC;
+  --geo-surface-card: #FFFFFF;
+  --geo-surface-subtle: #F1F5F9;
+  --geo-border-subtle: #E2E8F0;
+  --geo-text-primary: #0F172A;
+  --geo-text-muted: #64748B;
+  --geo-scrollbar-thumb: rgba(100, 116, 139, 0.35);
+  --geo-scrollbar-track: rgba(241, 245, 249, 0.8);
+
   /* 1. Motor de Dimensiones Dinámicas y Fluidas (clamp) */
-  --geo-title-size: clamp(1rem, 1.4vw, 1.5rem);
-  --geo-kpi-value-size: clamp(1.25rem, 2vw, 2.2rem);
-  --geo-body-size: clamp(0.8rem, 0.95vw, 1rem);
-  --geo-fluid-gap: clamp(8px, 1.2vw, 16px);
-  --geo-fluid-pad: clamp(8px, 1.2vw, 16px);
+  --geo-title-size: clamp(1rem, 1.35vw, 1.4rem);
+  --geo-kpi-value-size: clamp(1.25rem, 1.85vw, 2rem);
+  --geo-body-size: clamp(0.8125rem, 0.92vw, 0.9375rem);
+  --geo-fluid-gap: clamp(10px, 1.25vw, 18px);
+  --geo-fluid-pad: clamp(12px, 1.4vw, 20px);
+}
+
+.dark {
+  --geo-surface-page: #0F172A;
+  --geo-surface-card: #1E293B;
+  --geo-surface-subtle: #0B1324;
+  --geo-border-subtle: #334155;
+  --geo-text-primary: #F1F5F9;
+  --geo-text-muted: #94A3B8;
+  --geo-scrollbar-thumb: rgba(148, 163, 184, 0.35);
+  --geo-scrollbar-track: rgba(15, 23, 42, 0.6);
 }
 
 @layer base {
@@ -29,7 +51,7 @@
   *, *::before, *::after {
     box-sizing: border-box;
     scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.35) rgba(15, 23, 42, 0.6);
+    scrollbar-color: var(--geo-scrollbar-thumb) var(--geo-scrollbar-track);
   }
 
   /* Universal Viewport (100dvw x 100dvh con fallback 100vw x 100vh) */
@@ -52,9 +74,10 @@
 
   body {
     font-family: var(--geolatina-font-family);
-    background-color: var(--geolatina-page-bg);
-    color: var(--geolatina-text);
+    background-color: var(--geo-surface-page);
+    color: var(--geo-text-primary);
     font-size: var(--geo-body-size);
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   h1,
@@ -75,6 +98,7 @@
 .geo-kpi-value {
   font-size: var(--geo-kpi-value-size) !important;
   line-height: 1.15 !important;
+  font-variant-numeric: tabular-nums;
 }
 
 .geo-text-fluid {
@@ -88,13 +112,13 @@
   -webkit-overflow-scrolling: touch;
 }
 
-/* Área de trabajo principal debajo de la barra superior */
+/* Área de trabajo principal debajo de la barra superior única (64px + barra alcance compacta) */
 .geo-workspace-shell {
   flex: 1 1 auto;
   width: 100%;
   max-width: 100%;
-  min-height: calc(100vh - 118px);
-  min-height: calc(100dvh - 118px);
+  min-height: calc(100vh - 108px);
+  min-height: calc(100dvh - 108px);
   display: flex;
   flex-direction: column;
   gap: var(--geo-fluid-gap);
@@ -139,12 +163,15 @@
   flex: 1 1 auto;
   gap: var(--geo-fluid-gap);
   align-items: stretch;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr) minmax(0, 1.05fr);
 }
 
-/* Tercer panel exclusivo para Monitores Ultrawide / 4K (> 1920px) */
+/* Apartado independiente superior derecho — HUD de Control Vital en Vivo */
 .geo-ultrawide-third-panel {
-  display: none;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
 }
 
 /* Modales y Ventanas Flotantes Adaptativas (Escritorio/Tablet: 95vw x 90dvh) */
@@ -268,8 +295,15 @@
    =================================================================== */
 @media (min-width: 1025px) and (max-width: 1920px) {
   .geo-main-split-grid {
-    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr) minmax(0, 1.05fr);
     width: 100%;
+  }
+
+  .geo-ultrawide-third-panel {
+    display: flex !important;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
   }
 }
 
@@ -281,9 +315,9 @@
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   }
 
-  /* Expande proporcionalmente Mapa (2.5fr) + Panel Recorrido/Visitas (1fr) + Panel Detalle/Auditoría (1fr) */
+  /* Expande proporcionalmente Mapa (2.3fr) + Panel Equipo/Rutero (1fr) + Apartado HUD Superior Derecho (1.05fr) */
   .geo-main-split-grid {
-    grid-template-columns: minmax(0, 2.5fr) minmax(0, 1fr) minmax(0, 1fr) !important;
+    grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr) minmax(0, 1.05fr) !important;
     width: 100% !important;
   }
 

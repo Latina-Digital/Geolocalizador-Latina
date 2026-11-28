@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   LatinaSysConfig,
   LatinaUserSession,
@@ -41,13 +41,30 @@ import {
   getDefaultUiConfig,
   applyUiConfigToDocumentRoot,
 } from '../services/uiConfigEngine';
+import {
+  ActiveImpersonationState,
+  PermissionKey,
+  ProfilePermissionsSet,
+  RolePermissionsConfig,
+  SystemProfileId,
+  buildEffectiveSessionForProfile,
+  getDefaultPermissionsForProfile,
+  isXbrionesSuperAdmin,
+  loadRolePermissionsConfig,
+  saveRolePermissionsConfig,
+} from '../services/rolePermissionsEngine';
 
 export type ApiConnectionSemaphore = 'CONNECTED' | 'CONTINGENCY' | 'UNCONFIGURED';
+export type SysConfigTabId = 'interconexion' | 'seguridad' | 'mapeo' | 'diagnostico' | 'apk_movil';
 
 export interface GeoLatinaGlobalBridge {
+  /** Sesión activa efectiva (simulada si XBRIONES está en modo Ver Como, o sesión real) */
   user: LatinaUserSession | null;
+  /** Sesión autenticada real (nunca se sobreescribe al cambiar de perfil) */
+  realUser: LatinaUserSession | null;
   config: LatinaSysConfig;
   uiConfig: GeoLatinaUiConfig;
+  rolePermissionsConfig: RolePermissionsConfig;
   auditLogs: GeoAuditLogEntry[];
   gpsFraudAlerts: GpsFraudAlertRecord[];
   apiFetch: <T = any>(
@@ -72,9 +89,33 @@ interface GeoLatinaSystemContextValue extends GeoLatinaGlobalBridge {
   apiSemaphore: ApiConnectionSemaphore;
   lastPingResult: PingDiagnosticResult | null;
 
+  // Dual session & XBRIONES exclusive profile switching
+  isSuperAdminXbriones: boolean;
+  activeProfileId: SystemProfileId;
+  activeProfileLabel: string;
+  activeSpecificUserLabel: string | null;
+  activeImpersonation: ActiveImpersonationState | null;
+  isImpersonating: boolean;
+  activePermissions: ProfilePermissionsSet;
+
+  switchImpersonatedProfile: (profileId: SystemProfileId, specificUserId?: string) => void;
+  exitImpersonationToSuperAdmin: () => void;
+
+  // Live Role Permissions Drawer (XBRIONES exclusive)
+  isRolePermissionsDrawerOpen: boolean;
+  configuringProfileId: SystemProfileId;
+  openRolePermissionsDrawer: (profileId?: SystemProfileId) => void;
+  closeRolePermissionsDrawer: () => void;
+  setConfiguringProfileId: (profileId: SystemProfileId) => void;
+  toggleProfilePermissionLive: (profileId: SystemProfileId, key: PermissionKey, value?: boolean) => void;
+  saveProfilePermissionsMatrix: (profileId: SystemProfileId) => RolePermissionsConfig;
+  resetProfilePermissionsToDefault: (profileId: SystemProfileId) => ProfilePermissionsSet;
+
   // Modals visibility
   isSysConfigOpen: boolean;
+  sysConfigInitialTab: SysConfigTabId;
   openSysConfigModal: () => void;
+  openSysConfigModalAtTab: (initialTab: SysConfigTabId) => void;
   closeSysConfigModal: () => void;
 
   isAuditHistoryOpen: boolean;
@@ -143,6 +184,9 @@ export const GeoLatinaSystemProvider: React.FC<{
     applyUiConfigToDocumentRoot(initialUi);
     return initialUi;
   });
+  const [rolePermissionsConfig, setRolePermissionsConfig] = useState<RolePermissionsConfig>(() =>
+    loadRolePermissionsConfig()
+  );
 
   const [auditLogs, setAuditLogs] = useState<GeoAuditLogEntry[]>(() => loadAuditLogs());
   const [gpsFraudAlerts, setGpsFraudAlerts] = useState<GpsFraudAlertRecord[]>(() =>
@@ -150,7 +194,8 @@ export const GeoLatinaSystemProvider: React.FC<{
   );
   const [urgentFraudPopup, setUrgentFraudPopup] = useState<GpsFraudAlertRecord | null>(null);
 
-  const [user, setUser] = useState<LatinaUserSession | null>(() => {
+  // SESIÓN AUTENTICADA REAL (NUNCA se sobreescribe al simular perfiles)
+  const [realUser, setRealUser] = useState<LatinaUserSession | null>(() => {
     const initialCfg = loadSysConfig();
     const existing = loadUserSession(initialCfg);
     if (existing) return existing;
@@ -186,30 +231,66 @@ export const GeoLatinaSystemProvider: React.FC<{
     return null;
   });
 
+  // PERFIL SIMULADO ACTIVO (exclusivo XBRIONES)
+  const [activeImpersonation, setActiveImpersonation] =
+    useState<ActiveImpersonationState | null>(null);
+  const [isRolePermissionsDrawerOpen, setIsRolePermissionsDrawerOpen] = useState<boolean>(false);
+  const [configuringProfileId, setConfiguringProfileId] =
+    useState<SystemProfileId>('SUPER_ADMIN');
+
+  const isSuperAdminXbriones = useMemo(() => isXbrionesSuperAdmin(realUser), [realUser]);
+
+  // Limpiar cualquier estado de simulación si realUser deja de ser XBRIONES
+  useEffect(() => {
+    if (!isSuperAdminXbriones) {
+      setActiveImpersonation(null);
+      setIsRolePermissionsDrawerOpen(false);
+    }
+  }, [isSuperAdminXbriones]);
+
+  const effectiveProfileState = useMemo(
+    () => buildEffectiveSessionForProfile(realUser, activeImpersonation),
+    [realUser, activeImpersonation]
+  );
+
+  const user = effectiveProfileState.activeSession;
+  const activeProfileId = effectiveProfileState.activeProfileId;
+  const isImpersonating = effectiveProfileState.isImpersonating;
+  const activeProfileLabel = effectiveProfileState.activeProfileLabel;
+  const activeSpecificUserLabel = effectiveProfileState.activeSpecificUserLabel;
+
+  const activePermissions: ProfilePermissionsSet = useMemo(() => {
+    return (
+      rolePermissionsConfig[activeProfileId] ||
+      getDefaultPermissionsForProfile(activeProfileId)
+    );
+  }, [rolePermissionsConfig, activeProfileId]);
+
   const [lastPingResult, setLastPingResult] = useState<PingDiagnosticResult | null>(null);
   const [isSysConfigOpen, setIsSysConfigOpen] = useState<boolean>(false);
+  const [sysConfigInitialTab, setSysConfigInitialTab] = useState<SysConfigTabId>('interconexion');
   const [isAuditHistoryOpen, setIsAuditHistoryOpen] = useState<boolean>(false);
   const [isGpsFraudDrawerOpen, setIsGpsFraudDrawerOpen] = useState<boolean>(false);
   const [isUiBuilderOpen, setIsUiBuilderOpen] = useState<boolean>(false);
 
-  const apiSemaphore: ApiConnectionSemaphore = React.useMemo(() => {
+  const apiSemaphore: ApiConnectionSemaphore = useMemo(() => {
     if (!config.baseUrl || !config.baseUrl.trim().startsWith('http')) {
       return 'UNCONFIGURED';
     }
-    if (lastPingResult?.ok || user?.authMode === 'API_IIS_LIVE') {
+    if (lastPingResult?.ok || realUser?.authMode === 'API_IIS_LIVE') {
       return 'CONNECTED';
     }
     if (config.operationMode === 'HYBRID_CONTINGENCY') {
       return 'CONTINGENCY';
     }
     return lastPingResult && !lastPingResult.ok ? 'CONTINGENCY' : 'CONNECTED';
-  }, [config.baseUrl, config.operationMode, lastPingResult, user?.authMode]);
+  }, [config.baseUrl, config.operationMode, lastPingResult, realUser?.authMode]);
 
   const apiFetch = useCallback(
     async <T = any>(endpoint: string, options: RequestInit = {}) => {
-      return executeLatinaApiFetch<T>(endpoint, options, config, user);
+      return executeLatinaApiFetch<T>(endpoint, options, config, realUser || user);
     },
-    [config, user]
+    [config, realUser, user]
   );
 
   // Sync CSS variables when uiConfig changes
@@ -222,14 +303,16 @@ export const GeoLatinaSystemProvider: React.FC<{
     if (typeof window !== 'undefined') {
       window.GEOLATINA_SYSTEM = {
         user,
+        realUser,
         config,
         uiConfig,
+        rolePermissionsConfig,
         auditLogs,
         gpsFraudAlerts,
         apiFetch,
       };
     }
-  }, [user, config, uiConfig, auditLogs, gpsFraudAlerts, apiFetch]);
+  }, [user, realUser, config, uiConfig, rolePermissionsConfig, auditLogs, gpsFraudAlerts, apiFetch]);
 
   // Record audit log entry and attempt background sync with LatinaWebApi
   const recordAuditAction = useCallback(
@@ -240,11 +323,12 @@ export const GeoLatinaSystemProvider: React.FC<{
       lat?: number;
       lng?: number;
     }) => {
+      const auditActor = realUser || user;
       const entry = createAuditLogEntry({
-        usuario: user?.usuario || 'sistema',
-        nombreUsuario: user?.nombreCompleto || 'Operador GEOLATINA',
-        rol: user?.rol || 'SISTEMA',
-        sucursal: user?.sucursal || config.defaultSucursal,
+        usuario: auditActor?.usuario || 'sistema',
+        nombreUsuario: auditActor?.nombreCompleto || 'Operador GEOLATINA',
+        rol: isImpersonating ? `${auditActor?.rol || 'ADMIN'} (Simulando: ${activeProfileLabel})` : auditActor?.rol || 'SISTEMA',
+        sucursal: auditActor?.sucursal || config.defaultSucursal,
         lat: params.lat,
         lng: params.lng,
         eventType: params.eventType,
@@ -258,7 +342,6 @@ export const GeoLatinaSystemProvider: React.FC<{
         return next;
       });
 
-      // Non-blocking background sync to LatinaWebApi when connected or in live production mode
       if (config.auditLogEndpoint && (apiSemaphore === 'CONNECTED' || config.operationMode === 'PRODUCTION_LIVE')) {
         executeLatinaApiFetch(
           config.auditLogEndpoint,
@@ -267,7 +350,7 @@ export const GeoLatinaSystemProvider: React.FC<{
             body: JSON.stringify(entry),
           },
           config,
-          user
+          auditActor
         ).catch(() => {
           // Offline resilience maintained in localStorage + IndexedDB
         });
@@ -275,7 +358,102 @@ export const GeoLatinaSystemProvider: React.FC<{
 
       return entry;
     },
-    [user, config, apiSemaphore]
+    [realUser, user, isImpersonating, activeProfileLabel, config, apiSemaphore]
+  );
+
+  // =========================================================================
+  // CONTROLES EXCLUSIVOS DE XBRIONES: CAMBIO DE PERFIL Y CONFIGURADOR EN VIVO
+  // =========================================================================
+  const switchImpersonatedProfile = useCallback(
+    (profileId: SystemProfileId, specificUserId?: string) => {
+      if (!isSuperAdminXbriones) return;
+      if (profileId === 'SUPER_ADMIN') {
+        setActiveImpersonation(null);
+        setConfiguringProfileId('SUPER_ADMIN');
+        return;
+      }
+      setActiveImpersonation({ profileId, specificUserId });
+      setConfiguringProfileId(profileId);
+      recordAuditAction({
+        eventType: 'CONFIG_SISTEMA',
+        alertState: 'NORMAL',
+        detail: `XBRIONES activó modo "Ver como" -> Perfil ${profileId}${specificUserId ? ` (${specificUserId})` : ''}.`,
+      });
+    },
+    [isSuperAdminXbriones, recordAuditAction]
+  );
+
+  const exitImpersonationToSuperAdmin = useCallback(() => {
+    if (!isSuperAdminXbriones) return;
+    setActiveImpersonation(null);
+    setConfiguringProfileId('SUPER_ADMIN');
+  }, [isSuperAdminXbriones]);
+
+  const openRolePermissionsDrawer = useCallback(
+    (profileId?: SystemProfileId) => {
+      if (!isSuperAdminXbriones) return;
+      setConfiguringProfileId(profileId || activeProfileId);
+      setIsRolePermissionsDrawerOpen(true);
+    },
+    [isSuperAdminXbriones, activeProfileId]
+  );
+
+  const closeRolePermissionsDrawer = useCallback(() => {
+    setIsRolePermissionsDrawerOpen(false);
+  }, []);
+
+  const toggleProfilePermissionLive = useCallback(
+    (profileId: SystemProfileId, key: PermissionKey, value?: boolean) => {
+      if (!isSuperAdminXbriones) return;
+      setRolePermissionsConfig((prev) => {
+        const current = prev[profileId] || getDefaultPermissionsForProfile(profileId);
+        const nextVal = typeof value === 'boolean' ? value : !current[key];
+        return {
+          ...prev,
+          [profileId]: {
+            ...current,
+            [key]: nextVal,
+          },
+        };
+      });
+    },
+    [isSuperAdminXbriones]
+  );
+
+  const saveProfilePermissionsMatrix = useCallback(
+    (profileId: SystemProfileId) => {
+      if (!isSuperAdminXbriones) return rolePermissionsConfig;
+      const saved = saveRolePermissionsConfig(rolePermissionsConfig);
+      recordAuditAction({
+        eventType: 'CONFIG_SISTEMA',
+        alertState: 'NORMAL',
+        detail: `XBRIONES guardó la matriz rolePermissionsConfig para el perfil ${profileId}.`,
+      });
+      return saved;
+    },
+    [isSuperAdminXbriones, rolePermissionsConfig, recordAuditAction]
+  );
+
+  const resetProfilePermissionsToDefault = useCallback(
+    (profileId: SystemProfileId) => {
+      const defaults = getDefaultPermissionsForProfile(profileId);
+      if (!isSuperAdminXbriones) return defaults;
+      setRolePermissionsConfig((prev) => {
+        const next = {
+          ...prev,
+          [profileId]: defaults,
+        };
+        saveRolePermissionsConfig(next);
+        return next;
+      });
+      recordAuditAction({
+        eventType: 'CONFIG_SISTEMA',
+        alertState: 'NORMAL',
+        detail: `XBRIONES restableció permisos por defecto para el perfil ${profileId}.`,
+      });
+      return defaults;
+    },
+    [isSuperAdminXbriones, recordAuditAction]
   );
 
   // Evaluate GPS sample against the 5 GeoIntegrityGuard heuristics
@@ -293,10 +471,8 @@ export const GeoLatinaSystemProvider: React.FC<{
         return next;
       });
 
-      // Show high-priority red popup for superior roles
       setUrgentFraudPopup(detected[0]);
 
-      // Indelible CRÍTICA log in GeoAuditLogger + sync to LatinaWebApi
       detected.forEach((fraud) => {
         recordAuditAction({
           eventType: 'ALERTA_FRAUDE_GPS',
@@ -314,14 +490,14 @@ export const GeoLatinaSystemProvider: React.FC<{
               body: JSON.stringify(fraud),
             },
             config,
-            user
+            realUser || user
           ).catch(() => {});
         }
       });
 
       return detected;
     },
-    [config, user, apiSemaphore, recordAuditAction]
+    [config, realUser, user, apiSemaphore, recordAuditAction]
   );
 
   const triggerSimulatedGpsFraudHeuristic = useCallback(
@@ -349,7 +525,7 @@ export const GeoLatinaSystemProvider: React.FC<{
           previousLng: -79.9130,
           lat: -2.0420,
           lng: -79.9850,
-          previousTimestamp: now - 25_000, // ~17km in 25s
+          previousTimestamp: now - 25_000,
         };
       } else if (heuristicNumber === 2) {
         sample = {
@@ -365,7 +541,7 @@ export const GeoLatinaSystemProvider: React.FC<{
           ...sample,
           lat: -2.1680,
           lng: -79.8990,
-          positionTimestamp: now - 480_000, // 8 min drift
+          positionTimestamp: now - 480_000,
         };
       } else if (heuristicNumber === 4) {
         sample = {
@@ -379,7 +555,7 @@ export const GeoLatinaSystemProvider: React.FC<{
       } else if (heuristicNumber === 5) {
         sample = {
           ...sample,
-          lat: 4.7110, // Fuera de jurisdicción Ecuador
+          lat: 4.7110,
           lng: -74.0721,
           reportedTimezoneOffsetMinutes: -120,
         };
@@ -393,7 +569,7 @@ export const GeoLatinaSystemProvider: React.FC<{
 
   const acknowledgeGpsFraudAlert = useCallback(
     (alertId: string) => {
-      if (!user || getRoleHierarchyLevel(user.rol) < 2) return;
+      if (!user || (!activePermissions.verAlertasGpsAntifraude && getRoleHierarchyLevel(user.rol) < 2)) return;
       setGpsFraudAlerts((prev) => {
         const next = prev.map((a) =>
           a.id === alertId
@@ -409,7 +585,7 @@ export const GeoLatinaSystemProvider: React.FC<{
         return next;
       });
     },
-    [user]
+    [user, activePermissions.verAlertasGpsAntifraude]
   );
 
   const updateSysConfig = useCallback((newConfig: LatinaSysConfig) => {
@@ -442,10 +618,11 @@ export const GeoLatinaSystemProvider: React.FC<{
       if (result.ok && result.session) {
         const enriched: LatinaUserSession = {
           ...result.session,
-          hierarchyLevel: getRoleHierarchyLevel(result.session.rol),
+          hierarchyLevel: getRoleHierarchyLevel(result.session.rol, result.session.usuario),
         };
         saveUserSession(enriched);
-        setUser(enriched);
+        setRealUser(enriched);
+        setActiveImpersonation(null);
         if (onSessionAuthenticated) {
           onSessionAuthenticated(enriched);
         }
@@ -472,9 +649,9 @@ export const GeoLatinaSystemProvider: React.FC<{
 
   const switchActiveCorporateRole = useCallback(
     (rol: string, nombre: string, mappedUserId: string) => {
-      if (!user) return;
+      if (!realUser) return;
       const updated: LatinaUserSession = {
-        ...user,
+        ...realUser,
         rol,
         nombreCompleto: nombre,
         hierarchyLevel: getRoleHierarchyLevel(rol),
@@ -482,18 +659,19 @@ export const GeoLatinaSystemProvider: React.FC<{
         mappedGeoLatinaUserId: mappedUserId,
       };
       saveUserSession(updated);
-      setUser(updated);
+      setRealUser(updated);
     },
-    [user]
+    [realUser]
   );
 
   const logoutLatinaSession = useCallback(() => {
-    if (user) {
+    const actor = realUser || user;
+    if (actor) {
       const logoutEntry = createAuditLogEntry({
-        usuario: user.usuario,
-        nombreUsuario: user.nombreCompleto,
-        rol: user.rol,
-        sucursal: user.sucursal,
+        usuario: actor.usuario,
+        nombreUsuario: actor.nombreCompleto,
+        rol: actor.rol,
+        sucursal: actor.sucursal,
         eventType: 'CIERRE_SESION',
         alertState: 'NORMAL',
         detail: `Cierre de sesión corporativa confirmado por el usuario.`,
@@ -504,11 +682,13 @@ export const GeoLatinaSystemProvider: React.FC<{
         return next;
       });
     }
+    setActiveImpersonation(null);
+    setIsRolePermissionsDrawerOpen(false);
     setIsSysConfigOpen(false);
     setIsUiBuilderOpen(false);
     saveUserSession(null);
-    setUser(null);
-  }, [user]);
+    setRealUser(null);
+  }, [realUser, user]);
 
   const runServerPing = useCallback(
     async (customConfig?: LatinaSysConfig) => {
@@ -520,20 +700,55 @@ export const GeoLatinaSystemProvider: React.FC<{
     [config]
   );
 
+  const canOpenTicModal =
+    activePermissions.accesoConexionesTicApi &&
+    (canUserAccessTicConfig(user) || (isSuperAdminXbriones && activePermissions.accesoConexionesTicApi));
+
+  const canOpenUiBuilder =
+    activePermissions.editorPlataforma &&
+    (canUserAccessTicConfig(user) || (isSuperAdminXbriones && activePermissions.editorPlataforma));
+
   return (
     <GeoLatinaSystemContext.Provider
       value={{
         user,
+        realUser,
         config,
         uiConfig,
+        rolePermissionsConfig,
         auditLogs,
         gpsFraudAlerts,
         apiFetch,
         apiSemaphore,
         lastPingResult,
-        isSysConfigOpen: isSysConfigOpen && canUserAccessTicConfig(user),
+        isSuperAdminXbriones,
+        activeProfileId,
+        activeProfileLabel,
+        activeSpecificUserLabel,
+        activeImpersonation,
+        isImpersonating,
+        activePermissions,
+        switchImpersonatedProfile,
+        exitImpersonationToSuperAdmin,
+        isRolePermissionsDrawerOpen: isRolePermissionsDrawerOpen && isSuperAdminXbriones,
+        configuringProfileId,
+        openRolePermissionsDrawer,
+        closeRolePermissionsDrawer,
+        setConfiguringProfileId,
+        toggleProfilePermissionLive,
+        saveProfilePermissionsMatrix,
+        resetProfilePermissionsToDefault,
+        isSysConfigOpen: isSysConfigOpen && canOpenTicModal,
+        sysConfigInitialTab,
         openSysConfigModal: () => {
-          if (canUserAccessTicConfig(user)) {
+          if (canOpenTicModal) {
+            setSysConfigInitialTab('interconexion');
+            setIsSysConfigOpen(true);
+          }
+        },
+        openSysConfigModalAtTab: (initialTab: SysConfigTabId) => {
+          if (canOpenTicModal) {
+            setSysConfigInitialTab(initialTab);
             setIsSysConfigOpen(true);
           }
         },
@@ -544,9 +759,9 @@ export const GeoLatinaSystemProvider: React.FC<{
         isGpsFraudDrawerOpen,
         openGpsFraudDrawer: () => setIsGpsFraudDrawerOpen(true),
         closeGpsFraudDrawer: () => setIsGpsFraudDrawerOpen(false),
-        isUiBuilderOpen: isUiBuilderOpen && canUserAccessTicConfig(user),
+        isUiBuilderOpen: isUiBuilderOpen && canOpenUiBuilder,
         openUiBuilderModal: () => {
-          if (canUserAccessTicConfig(user)) {
+          if (canOpenUiBuilder) {
             setIsUiBuilderOpen(true);
           }
         },

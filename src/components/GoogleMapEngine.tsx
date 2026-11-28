@@ -30,7 +30,6 @@ import {
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import {
   SYS_CONFIG_STORAGE_KEY,
-  loadGoogleMapsScriptDynamically,
   saveGoogleMapsApiKeyToSysConfig,
   canUserAccessTicConfig,
 } from '../services/latinaApiEngine';
@@ -38,9 +37,9 @@ import {
   computeStreetNetworkRouteWithDirectionsService,
   extractDetailedStepsPathFromGoogleRoute,
 } from '../utils/googleMapsRouting';
-import { calculateDistanceKm } from '../utils/geoCalculations';
 import { LatLngPoint } from '../types';
-import { KeyRound, Settings, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { GlobalErrorBoundary } from './GlobalErrorBoundary';
+import { MapPinOff, Settings } from 'lucide-react';
 
 export type GoogleMapEngineTypeId = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
 
@@ -293,48 +292,39 @@ const GoogleMapNativeInstanceController: React.FC<{
     let cancelled = false;
 
     const renderDirectionalRouteSegments = async () => {
-      const {
-        path: fullRoadPath,
-        totalDistanceMeters,
-        totalDurationSeconds,
-      } = await computeStreetNetworkRouteWithDirectionsService(routeWaypoints, routesLib);
+      const routeResult = await computeStreetNetworkRouteWithDirectionsService(
+        routeWaypoints,
+        routesLib
+      );
 
       if (cancelled || !map) return;
 
-      const directionalOptions = createDirectionalPolylineOptions('#FF6D00', 5);
+      // PROHIBIDO fallback silencioso a línea recta: solo renderizar si la API devolvió geometría vial real
+      if (routeResult.status !== 'OK' || routeResult.path.length < 2) {
+        return;
+      }
 
-      const effectivePath = fullRoadPath.length >= 2 ? fullRoadPath : routeWaypoints;
+      const directionalOptions = createDirectionalPolylineOptions('#FF6D00', 5);
       const poly = new google.maps.Polyline({
         ...directionalOptions,
-        path: effectivePath,
+        path: routeResult.path,
         map,
       });
       directionalPolylinesRef.current.push(poly);
 
       if (onRouteStatsComputed) {
-        let computedKm = totalDistanceMeters > 0 ? totalDistanceMeters / 1000 : 0;
-        if (computedKm === 0 && geometryLib?.spherical && effectivePath.length >= 2) {
-          const latLngObjs = effectivePath.map((p) => new google.maps.LatLng(p.lat, p.lng));
+        let computedKm =
+          routeResult.totalDistanceMeters > 0 ? routeResult.totalDistanceMeters / 1000 : 0;
+        if (computedKm === 0 && geometryLib?.spherical && routeResult.path.length >= 2) {
+          const latLngObjs = routeResult.path.map((p) => new google.maps.LatLng(p.lat, p.lng));
           computedKm = geometryLib.spherical.computeLength(latLngObjs) / 1000;
-        }
-        if (computedKm === 0) {
-          let accum = 0;
-          for (let i = 1; i < routeWaypoints.length; i++) {
-            accum += calculateDistanceKm(
-              routeWaypoints[i - 1].lat,
-              routeWaypoints[i - 1].lng,
-              routeWaypoints[i].lat,
-              routeWaypoints[i].lng
-            );
-          }
-          computedKm = accum || fallbackDistanceKm;
         }
 
         onRouteStatsComputed({
-          roadDistanceKm: Number(Math.max(computedKm, fallbackDistanceKm).toFixed(2)),
+          roadDistanceKm: Number(computedKm.toFixed(2)),
           roadDurationMinutes:
-            totalDurationSeconds > 0
-              ? Math.round(totalDurationSeconds / 60) + visitStayMinutes
+            routeResult.totalDurationSeconds > 0
+              ? Math.round(routeResult.totalDurationSeconds / 60) + visitStayMinutes
               : visitTravelMinutes + visitStayMinutes,
         });
       }
@@ -380,42 +370,14 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
   children,
   className = 'w-full h-full min-h-[500px] flex-1',
 }) => {
-  const { user, config, updateSysConfig, openSysConfigModal } = useGeoLatinaSystem();
+  const { user, config, openSysConfigModal } = useGeoLatinaSystem();
   const isTicAuthorized = canUserAccessTicConfig(user);
   const mapWrapperRef = useRef<HTMLDivElement | null>(null);
-  const [quickKeyInput, setQuickKeyInput] = useState<string>('');
-  const [isScriptReady, setIsScriptReady] = useState<boolean>(
-    () => typeof window !== 'undefined' && Boolean((window as any).google?.maps?.importLibrary)
-  );
-  const [scriptError, setScriptError] = useState<string | null>(null);
 
-  // Verificar la existencia de `googleMapsApiKey` en `geolatina_sys_config`
+  // Verificar la existencia de `googleMapsApiKey` en `geolatina_sys_config` o entorno
   const verifiedApiKey = useMemo(() => {
-    return getVerifiedGoogleMapsKeyFromSysConfig(config.googleMapsApiKey);
-  }, [config.googleMapsApiKey, config.lastUpdated]);
-
-  useEffect(() => {
-    if (!verifiedApiKey) {
-      setIsScriptReady(false);
-      return;
-    }
-
-    let active = true;
-    setScriptError(null);
-
-    loadGoogleMapsScriptDynamically(verifiedApiKey, 'geometry,places,marker').then((res) => {
-      if (!active) return;
-      if (res.loaded || Boolean((window as any).google?.maps)) {
-        setIsScriptReady(true);
-      } else if (res.error) {
-        setScriptError(res.error);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [verifiedApiKey]);
+    return getVerifiedGoogleMapsKeyFromSysConfig(config?.googleMapsApiKey);
+  }, [config?.googleMapsApiKey, config?.lastUpdated]);
 
   // Limpiar automáticamente cualquier modal de restricción de facturación (`.dismissButton`)
   // inyectado por Google Maps si el proyecto Cloud aún no tiene cuenta de facturación vinculada
@@ -441,102 +403,43 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
     observer.observe(container, { childList: true, subtree: true });
 
     return () => observer.disconnect();
-  }, [verifiedApiKey, isScriptReady]);
+  }, [verifiedApiKey]);
 
-  const handleQuickSaveKey = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = quickKeyInput.trim();
-    if (!clean) return;
-    const updated = saveGoogleMapsApiKeyToSysConfig(clean);
-    updateSysConfig(updated);
-  };
-
-  // Si NO existe `googleMapsApiKey` en `geolatina_sys_config`, bloquear el renderizado del mapa
-  // y presentar el panel de verificación / acceso directo a Configuración de Sistema
+  // Si NO existe GOOGLE_MAPS_PLATFORM_KEY / googleMapsApiKey, mostrar un aviso discreto
+  // dentro del módulo de mapa sin bloquear el resto de GEO LATINA
   if (!verifiedApiKey) {
     return (
-      <div className="geo-map-surface w-full h-full min-h-[500px] flex-1 relative bg-[#0F172A] border border-amber-500/40 rounded-xl p-6 flex flex-col items-center justify-center text-center">
-        <div className="w-full max-w-xl bg-[#1E293B] border border-slate-700 rounded-2xl p-6 shadow-2xl space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto">
-            <KeyRound className="w-6 h-6" />
+      <div
+        data-testid="map-missing-api-key-notice"
+        className="geo-map-surface w-full h-full min-h-[420px] flex-1 relative bg-slate-100/90 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col items-center justify-center text-center"
+      >
+        <div className="w-full max-w-md bg-white dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-3.5">
+          <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/40 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+            <MapPinOff className="w-5 h-5" />
           </div>
 
           <div className="space-y-1">
-            <h3 className="text-sm font-black uppercase tracking-wider text-white">
-              Se Requiere Google Maps API Key (Producción)
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Mapa satelital pendiente de configuración
             </h3>
-            <p className="text-xs text-slate-300">
-              El motor <code className="text-amber-300">GoogleMapEngine</code> verificó{' '}
-              <code className="text-amber-300">geolatina_sys_config</code> y no encontró una llave{' '}
-              <code className="text-emerald-300">googleMapsApiKey</code> activa.
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Falta configurar la llave <code className="font-mono text-amber-700 dark:text-amber-300">GOOGLE_MAPS_PLATFORM_KEY</code> en el entorno del servidor. El resto de módulos (Estado de Plataforma, Alertas Críticas, Cartera 12M y Cobranzas) continúa operando con normalidad.
             </p>
           </div>
 
-          {isTicAuthorized ? (
-            <form onSubmit={handleQuickSaveKey} className="space-y-2.5 text-left">
-              <label className="block text-[11px] font-bold text-amber-300">
-                Ingresar Google Maps API Key en `geolatina_sys_config` (Área de TIC):
-              </label>
-              <input
-                type="text"
-                value={quickKeyInput}
-                onChange={(e) => setQuickKeyInput(e.target.value)}
-                placeholder="AIzaSy... (Google Maps JavaScript API Key)"
-                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
-              />
-              <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                <button
-                  type="submit"
-                  className="flex-1 py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Guardar y Activar Mapa</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openSysConfigModal}
-                  className="py-2 px-3 rounded-lg bg-[#0A2540] hover:bg-slate-800 text-amber-300 border border-amber-500/40 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Settings className="w-4 h-4" />
-                  <span>⚙️ Conexiones TIC</span>
-                </button>
-              </div>
-            </form>
-          ) : (
-            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300">
-              Solicite la configuración de conexión cartográfica al <strong className="text-amber-300">Área de TIC</strong> (Perfil <code className="text-white">ADMIN</code> o usuario <code className="text-amber-300">XBRIONES</code>).
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  if (!isScriptReady) {
-    return (
-      <div className="geo-map-surface w-full h-full min-h-[500px] flex-1 relative flex flex-col items-center justify-center bg-slate-950 text-slate-300 text-xs gap-2 p-6">
-        {scriptError ? (
-          <div className="w-full max-w-xl text-center space-y-2">
-            <AlertTriangle className="w-7 h-7 text-amber-400 mx-auto" />
-            <p className="text-amber-300 font-bold">{scriptError}</p>
-            {isTicAuthorized && (
+          {isTicAuthorized && (
+            <div className="pt-1 flex justify-center">
               <button
                 type="button"
                 onClick={openSysConfigModal}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-bold text-xs"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               >
-                Revisar Google Maps API Key en Conexiones TIC
+                <Settings className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Abrir Conexiones TIC</span>
               </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="w-8 h-8 rounded-full border-2 border-amber-400 border-t-transparent animate-spin" />
-            <span className="font-bold text-white">
-              Inicializando GoogleMapEngine (`google.maps.Map` · `geometry,places,marker`)...
-            </span>
-          </>
-        )}
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -546,49 +449,53 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
       ref={mapWrapperRef}
       className="geo-map-surface w-full h-full min-h-[500px] flex-1 relative flex flex-col"
     >
-      <APIProvider
-        apiKey={verifiedApiKey}
-        libraries={['geometry', 'places', 'marker', 'routes']}
-      >
-        <GoogleMap
-          defaultCenter={center}
-          defaultZoom={zoom}
-          mapId="DEMO_MAP_ID"
-          mapTypeId={mapTypeId}
-          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          gestureHandling="greedy"
-          streetViewControl={streetViewControl}
-          mapTypeControl={mapTypeControl}
-          fullscreenControl={false}
-          zoomControl={zoomControl}
-          onClick={(ev) => {
-            if (onMapClick && ev.detail.latLng) {
-              onMapClick({
-                lat: ev.detail.latLng.lat,
-                lng: ev.detail.latLng.lng,
-              });
-            }
-          }}
-          className={className}
+      <GlobalErrorBoundary scopeName="Mapa Satelital Google Maps" compact>
+        <APIProvider
+          apiKey={verifiedApiKey}
+          language="es"
+          region="EC"
+          libraries={['geometry', 'places', 'marker', 'routes']}
         >
-          <GoogleMapNativeInstanceController
-            containerElRef={mapWrapperRef}
+          <GoogleMap
+            defaultCenter={center}
+            defaultZoom={zoom}
+            mapId="DEMO_MAP_ID"
             mapTypeId={mapTypeId}
-            showTrafficLayer={showTrafficLayer}
+            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
+            gestureHandling="greedy"
             streetViewControl={streetViewControl}
             mapTypeControl={mapTypeControl}
+            fullscreenControl={false}
             zoomControl={zoomControl}
-            routeWaypoints={routeWaypoints}
-            directionsResults={directionsResults}
-            fallbackDistanceKm={fallbackDistanceKm}
-            visitStayMinutes={visitStayMinutes}
-            visitTravelMinutes={visitTravelMinutes}
-            onRouteStatsComputed={onRouteStatsComputed}
-            onMapInstanceReady={onMapInstanceReady}
-          />
-          {children}
-        </GoogleMap>
-      </APIProvider>
+            onClick={(ev) => {
+              if (onMapClick && ev.detail.latLng) {
+                onMapClick({
+                  lat: ev.detail.latLng.lat,
+                  lng: ev.detail.latLng.lng,
+                });
+              }
+            }}
+            className={className}
+          >
+            <GoogleMapNativeInstanceController
+              containerElRef={mapWrapperRef}
+              mapTypeId={mapTypeId}
+              showTrafficLayer={showTrafficLayer}
+              streetViewControl={streetViewControl}
+              mapTypeControl={mapTypeControl}
+              zoomControl={zoomControl}
+              routeWaypoints={routeWaypoints}
+              directionsResults={directionsResults}
+              fallbackDistanceKm={fallbackDistanceKm}
+              visitStayMinutes={visitStayMinutes}
+              visitTravelMinutes={visitTravelMinutes}
+              onRouteStatsComputed={onRouteStatsComputed}
+              onMapInstanceReady={onMapInstanceReady}
+            />
+            {children}
+          </GoogleMap>
+        </APIProvider>
+      </GlobalErrorBoundary>
     </div>
   );
 };

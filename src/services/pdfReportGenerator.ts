@@ -1,5 +1,9 @@
 import jsPDF from 'jspdf';
 import { DailyReportSummary, ClientVisit, SuspiciousAlert, RoutePoint } from '../types';
+import {
+  formatVisitActivitiesLabel,
+  getVisitCombinedAmountUsd,
+} from './routeActivityEngine';
 
 export interface PDFReportData {
   report: DailyReportSummary;
@@ -163,14 +167,12 @@ export function generateDailyPDFReport(data: PDFReportData): void {
     const clientName = vis.name.length > 26 ? vis.name.substring(0, 24) + '...' : vis.name;
     doc.text(clientName, 22, currentY + 5);
 
-    // Activity description
+    // Activity description (multi-activity compatible)
     let actText = 'Pendiente';
-    if (vis.activityType === 'VENTA') {
-      actText = `VENTA Fact #${vis.invoiceOrReceiptNumber || 'S/N'}`;
-    } else if (vis.activityType === 'COBRANZA') {
-      actText = `COBRO Rec #${vis.invoiceOrReceiptNumber || 'S/N'}`;
-    } else if (vis.status === 'completada') {
-      actText = 'Gestión Completada';
+    if (vis.status === 'completada' || (vis.actividades && vis.actividades.length > 0) || vis.activityType) {
+      const label = formatVisitActivitiesLabel(vis);
+      actText = vis.invoiceOrReceiptNumber ? `${label} (${vis.invoiceOrReceiptNumber})` : label;
+      if (actText.length > 26) actText = actText.substring(0, 24) + '...';
     }
     doc.text(actText, 78, currentY + 5);
 
@@ -178,7 +180,7 @@ export function generateDailyPDFReport(data: PDFReportData): void {
     doc.text(`${vis.durationMinutes || (vis.status === 'completada' ? 25 : 0)} min`, 128, currentY + 5);
     doc.text(`${vis.travelMinutesFromPrevious || (idx > 0 ? 15 : 0)} min`, 146, currentY + 5);
 
-    const amountVal = vis.orderAmount || vis.collectedAmount || 0;
+    const amountVal = getVisitCombinedAmountUsd(vis);
     doc.text(amountVal > 0 ? `$${amountVal.toFixed(2)}` : '$0.00', 162, currentY + 5);
 
     // Tachuela & evidence marker

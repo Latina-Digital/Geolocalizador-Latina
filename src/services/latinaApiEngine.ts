@@ -68,6 +68,7 @@ export function getRoleHierarchyLevel(rol: string | undefined, usuario?: string)
   const matched = SYSPRO_CONFIGURED_ROLES.find((r) => r.codigo === norm);
   if (matched) return matched.nivel;
 
+  if (norm === 'COBRANZA_CARTERA') return 3;
   if (norm.includes('ADMIN') || norm.includes('SISTEMA')) return 4;
   if (norm.includes('JEFE') || norm.includes('GERENCIA') || norm.includes('DIRECTOR')) return 3;
   if (norm.includes('SUPERVISOR')) return 2;
@@ -99,6 +100,10 @@ export interface LatinaSysConfig {
   salesHistory12MEndpoint: string;
   productOpportunitiesEndpoint: string;
   invoicesCollectionsEndpoint: string;
+  whatsappCloudApiEnabled?: boolean;
+  whatsappCloudApiProvider?: 'LATINA_WEB_API' | 'META_CLOUD_API';
+  whatsappCloudApiEndpoint?: string;
+  whatsappCloudApiPhoneNumberId?: string;
   httpMethod: 'POST' | 'GET';
   payloadFormat: 'JSON' | 'FORM_URLENCODED';
   defaultSucursal: string;
@@ -117,7 +122,8 @@ export interface LatinaSysConfig {
   // Sección C: Mapeo de Respuesta JSON (Adaptador Flexible)
   jsonMapping: LatinaJsonFieldMapping;
 
-  // Sección E: Distribución APK Móvil y Empaquetado Nativo Android (WebView / Capacitor)
+  // Sección E: Distribución App Móvil Android (PWA + APK Corporativo Firmado)
+  officialApkUrl: string;
   apkDownloadUrl: string;
   apkVersion: string;
   apkReleaseNotes: string;
@@ -259,16 +265,28 @@ export const AUTHORIZED_CONTINGENCY_USERS: AuthorizedLocalCredential[] = [
 export function getProvisionedGoogleMapsKey(): string {
   try {
     const metaEnv = (import.meta as any)?.env;
-    if (metaEnv?.VITE_GOOGLE_MAPS_API_KEY) return String(metaEnv.VITE_GOOGLE_MAPS_API_KEY);
-    if (metaEnv?.GOOGLE_MAPS_PLATFORM_KEY) return String(metaEnv.GOOGLE_MAPS_PLATFORM_KEY);
+    if (metaEnv?.VITE_GOOGLE_MAPS_PLATFORM_KEY) return String(metaEnv.VITE_GOOGLE_MAPS_PLATFORM_KEY).trim();
+    if (metaEnv?.VITE_GOOGLE_MAPS_API_KEY) return String(metaEnv.VITE_GOOGLE_MAPS_API_KEY).trim();
+    if (metaEnv?.GOOGLE_MAPS_PLATFORM_KEY) return String(metaEnv.GOOGLE_MAPS_PLATFORM_KEY).trim();
   } catch {
-    // ignore
+    // ignore import.meta unavailability
   }
   try {
-    if (typeof process !== 'undefined' && process.env) {
-      if (process.env.GOOGLE_MAPS_PLATFORM_KEY) return String(process.env.GOOGLE_MAPS_PLATFORM_KEY);
-      if (process.env.GOOGLE_MAPS_API_KEY) return String(process.env.GOOGLE_MAPS_API_KEY);
-      if (process.env.VITE_GOOGLE_MAPS_API_KEY) return String(process.env.VITE_GOOGLE_MAPS_API_KEY);
+    // Vite statically replaces `process.env.GOOGLE_MAPS_PLATFORM_KEY` via `define` at build time
+    const definedPlatformKey = process.env.GOOGLE_MAPS_PLATFORM_KEY;
+    if (definedPlatformKey) return String(definedPlatformKey).trim();
+  } catch {
+    // Safe fallback when `process` is undefined in browser runtime
+  }
+  try {
+    const definedApiKey = process.env.GOOGLE_MAPS_API_KEY;
+    if (definedApiKey) return String(definedApiKey).trim();
+  } catch {
+    // Safe fallback when `process` is undefined in browser runtime
+  }
+  try {
+    if (typeof process !== 'undefined' && process?.env?.VITE_GOOGLE_MAPS_API_KEY) {
+      return String(process.env.VITE_GOOGLE_MAPS_API_KEY).trim();
     }
   } catch {
     // ignore
@@ -288,6 +306,10 @@ export function getDefaultSysConfig(): LatinaSysConfig {
     salesHistory12MEndpoint: '/api/Ventas/Historial12Meses',
     productOpportunitiesEndpoint: '/api/Productos/PotencialCliente',
     invoicesCollectionsEndpoint: '/api/Cobranzas/FacturasPendientes',
+    whatsappCloudApiEnabled: false,
+    whatsappCloudApiProvider: 'LATINA_WEB_API',
+    whatsappCloudApiEndpoint: '/api/WhatsApp/EnviarReciboPdf',
+    whatsappCloudApiPhoneNumberId: '',
     httpMethod: 'POST',
     payloadFormat: 'JSON',
     defaultSucursal: 'Matriz Guayaquil - Parque Industrial Latina',
@@ -312,7 +334,8 @@ export function getDefaultSysConfig(): LatinaSysConfig {
       branchField: 'supervisor',
     },
 
-    apkDownloadUrl: '/descargas/GEOLATINA_IndustrialLatina.apk',
+    officialApkUrl: '',
+    apkDownloadUrl: '',
     apkVersion: 'v2.4.0',
     apkReleaseNotes:
       'Motor de Inteligencia Comercial 12M por Subgrupo y Último Precio Vendido (Latina & Induless), Alerta de Inactividad/Fuga, Cobranzas y Telemetría GPS Anti-Fraude de alta precisión.',
@@ -358,9 +381,30 @@ export function loadSysConfig(storage?: Pick<Storage, 'getItem' | 'setItem'>): L
       parsed.apiKey = defaults.apiKey;
     }
 
+    const sanitizeApkUrl = (val: unknown): string => {
+      if (typeof val !== 'string') return '';
+      const trimmed = val.trim();
+      if (
+        !trimmed ||
+        /\/descargas\/geolatina_industriallatina\.apk/i.test(trimmed) ||
+        /^geolatina_industriallatina\.apk$/i.test(trimmed) ||
+        /^(blob|data|javascript):/i.test(trimmed)
+      ) {
+        return '';
+      }
+      return trimmed;
+    };
+
+    const resolvedOfficialApkUrl =
+      typeof parsed.officialApkUrl === 'string'
+        ? sanitizeApkUrl(parsed.officialApkUrl)
+        : sanitizeApkUrl(parsed.apkDownloadUrl);
+
     return {
       ...defaults,
       ...parsed,
+      officialApkUrl: resolvedOfficialApkUrl,
+      apkDownloadUrl: resolvedOfficialApkUrl,
       googleMapsApiKey:
         typeof parsed.googleMapsApiKey === 'string' && parsed.googleMapsApiKey.trim().length > 0
           ? parsed.googleMapsApiKey.trim()
@@ -379,8 +423,18 @@ export function saveSysConfig(
   config: LatinaSysConfig,
   storage?: Pick<Storage, 'setItem'>
 ): LatinaSysConfig {
+  const rawApkUrl = (config.officialApkUrl ?? config.apkDownloadUrl ?? '').trim();
+  const cleanOfficialApkUrl =
+    /\/descargas\/geolatina_industriallatina\.apk/i.test(rawApkUrl) ||
+    /^geolatina_industriallatina\.apk$/i.test(rawApkUrl) ||
+    /^(blob|data|javascript):/i.test(rawApkUrl)
+      ? ''
+      : rawApkUrl;
+
   const updated: LatinaSysConfig = {
     ...config,
+    officialApkUrl: cleanOfficialApkUrl,
+    apkDownloadUrl: cleanOfficialApkUrl,
     googleMapsApiKey: (config.googleMapsApiKey || '').trim(),
     lastUpdated: new Date().toISOString(),
   };
@@ -922,11 +976,31 @@ export async function executeLatinaApiFetch<T = any>(
     };
   }
 
-  const url = buildApiUrl(config.baseUrl, endpoint);
+  let url = buildApiUrl(config.baseUrl, endpoint);
+  const isBrowserHttps =
+    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+
+  // Protección contra Mixed Content (página HTTPS llamando a http://181.78.203.134:7070)
+  if (isBrowserHttps && url.startsWith('http://')) {
+    const cleanEp = (endpoint || '').trim();
+    if (cleanEp.startsWith('/api/syspro/') || cleanEp.startsWith('/api/geolatina/')) {
+      url = cleanEp;
+    } else {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error:
+          'Conexión HTTP protegida bajo HTTPS (Mixed Content); operando en modo respaldo local seguro.',
+        latencyMs: 0,
+      };
+    }
+  }
+
   const controller = new AbortController();
   const timeoutMs = Math.max(1000, config.timeoutMs || 10000);
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startMs = performance.now();
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   try {
     const mergedHeaders = buildAuthHeaders(
@@ -941,7 +1015,9 @@ export async function executeLatinaApiFetch<T = any>(
       signal: controller.signal,
     });
 
-    const latencyMs = Math.round(performance.now() - startMs);
+    const latencyMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs
+    );
     clearTimeout(timer);
 
     let data: T | null = null;
@@ -1303,33 +1379,28 @@ export function buildAndroidCapacitorConfigBundle(config: LatinaSysConfig): {
 
   const manifestJson = {
     id: '/',
-    name: 'GEOLATINA — Control Comercial y Rutas Industrial Latina S.A.',
-    short_name: 'GEOLATINA',
+    name: 'GEO LATINA — Industrial Latina',
+    short_name: 'GEO LATINA',
     description:
-      'Plataforma corporativa de georreferenciación satelital, inteligencia comercial 12M (Latina & Induless) y gestión de cobranzas de Industrial Latina S.A.',
+      'Plataforma corporativa de geolocalización satelital, control de rutas, inteligencia comercial 12M y gestión de cobranzas de Industrial Latina S.A.',
     start_url: '/',
     scope: '/',
     display: 'standalone',
-    background_color: '#070D1E',
-    theme_color: '#0A2540',
+    orientation: 'portrait',
+    background_color: '#F8FAFC',
+    theme_color: '#0F172A',
     icons: [
       {
         src: '/pwa-192x192.png',
         sizes: '192x192',
         type: 'image/png',
-        purpose: 'any',
+        purpose: 'any maskable',
       },
       {
         src: '/pwa-512x512.png',
         sizes: '512x512',
         type: 'image/png',
-        purpose: 'any',
-      },
-      {
-        src: '/pwa-maskable-512x512.png',
-        sizes: '512x512',
-        type: 'image/png',
-        purpose: 'maskable',
+        purpose: 'any maskable',
       },
     ],
   };
@@ -1446,7 +1517,7 @@ export function downloadAndroidCapacitorPackage(config: LatinaSysConfig): void {
   const fullPackage = {
     packageTitle: `GEOLATINA Android Native Builder Package (${config.apkVersion}) — Industrial Latina S.A.`,
     generatedAt: new Date().toISOString(),
-    apkDownloadUrl: config.apkDownloadUrl,
+    officialApkUrl: config.officialApkUrl || '',
     targetProductionUrl: config.apkTargetWebUrl || 'https://geolatina.ai.studio/',
     files: {
       'capacitor.config.json': bundle.capacitorConfigJson,

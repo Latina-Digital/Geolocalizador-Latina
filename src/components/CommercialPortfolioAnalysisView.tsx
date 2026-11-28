@@ -2,54 +2,70 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Módulos 1, 2 y 3 Actualizados:
- * - Cartera de Clientes con Opción de Deseleccionar ("🔄 Deseleccionar Cliente / Ver Todos los Clientes" + botón "X")
- *   y Consolidado General de Toda la Cartera cuando no hay cliente individual seleccionado.
- * - CUADRO 1: Historial de Compras 12 Meses (DESC por Valor y Cantidad) con Columna `Subgrupo`, Filtro rápido por `Subgrupo`
- *   y Columna `Último Precio Vendido ($)` (`$XX.XX | DD/Mes/YYYY`).
- * - CUADRO 2: Inteligencia Comercial por `Subgrupo` y Productos Inactivos:
- *   A) Identificación de Productos que ha Dejado de Comprar (Alerta de Inactividad / Fuga > 45, 60 o 90 días)
- *   B) Productos del Mismo Subgrupo que se le Pueden Vender (Expansión de Subgrupo agrupada por `Subgrupo`).
+ * Módulo "Mis Clientes y Análisis Comercial" — Arquitectura Dinámica con Modales y Drawers:
+ * - Vista Principal Limpia: Hero del Cliente Activo (o Consolidado General) + 4 KPIs interactivos
+ *   + Barra de Accesos Rápidos (Historial 12M, Inteligencia Comercial, Facturas/Cobros, + Registrar Visita)
+ *   + Resumen Ejecutivo Ligero.
+ * - Drawer Lateral Izquierdo: Cartera de Clientes con búsqueda y filtros (Todos, Activos, Fuga, Cobro)
+ *   y botón "Ver Todos los Clientes" / auto-cierre al seleccionar un cliente.
+ * - Modal Amplio: Historial de Compras 12 Meses (Cuadro 1 completo con Subgrupo, Último Precio, PDF y CSV).
+ * - Modal Interactivo con Pestañas: Inteligencia Comercial Latina & Induless
+ *   (A) Dejó de Comprar / Alerta de Fuga y (B) Oportunidades Mismo Subgrupo.
+ * - Modal Rápido: Facturas por Vencer y Seguimiento de Cobros sin salir de la ficha del cliente.
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ALL_PRODUCT_SUBGROUPS,
   ClientAttentionStatus,
   ClientPortfolioRecord,
+  CollectionFollowUpEntry,
   InactiveChurnProductAlert,
   ProductBrand,
   ProductOpportunityRecommendation,
   ProductSubgroup,
+  ReceivableInvoiceRecord,
+  RegisterInvoiceFollowUpParams,
   SubgroupSuggestedProduct,
   analyzeClientProductOpportunities,
   analyzeSubgroupAndChurnIntelligence,
   buildConsolidatedPortfolioVirtualClient,
+  calculateReceivablesKpis,
   exportClientCommercialAnalysisPdf,
   exportClientPurchases12MCsv,
   rankAndFilterClientPurchases12M,
 } from '../services/commercialIntelligenceEngine';
 import {
+  Lock,
   AlertTriangle,
   ArrowDownWideNarrow,
   ArrowRight,
+  ArrowUpRight,
   BarChart3,
   Building2,
   CheckCircle2,
+  CreditCard,
   FileSpreadsheet,
   FileText,
   Filter,
   Layers,
   MapPin,
+  MessageCircle,
   Phone,
+  Plus,
   PlusCircle,
   RefreshCw,
   Rocket,
   Search,
+  Sparkles,
   TrendingDown,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
+import { ModalShell, SlideOverDrawer } from './ui/OverlayPrimitives';
+import { ReceivablesCollectionsView } from './ReceivablesCollectionsView';
+import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 
 interface CommercialPortfolioAnalysisViewProps {
   clients: ClientPortfolioRecord[];
@@ -61,6 +77,23 @@ interface CommercialPortfolioAnalysisViewProps {
     opportunity: ProductOpportunityRecommendation
   ) => void;
   onNavigateToClientOnMap: (client: ClientPortfolioRecord) => void;
+  invoices?: ReceivableInvoiceRecord[];
+  currentUserName?: string;
+  currentUserRole?: string;
+  onRegisterInvoiceFollowUp?: (
+    params: RegisterInvoiceFollowUpParams
+  ) =>
+    | {
+        createdFollowUp: CollectionFollowUpEntry;
+        targetInvoice: ReceivableInvoiceRecord | null;
+      }
+    | void;
+  onUpdateClientPhone?: (clientId: string, newFormattedPhone: string) => void;
+  onOpenRegisterVisitModal?: () => void;
+  externalOpenIntelligenceRequest?: {
+    tab: 'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO';
+    token: number;
+  } | null;
 }
 
 export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalysisViewProps> = ({
@@ -70,22 +103,57 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
   committedOpportunities,
   onScheduleOpportunityCommitment,
   onNavigateToClientOnMap,
+  invoices = [],
+  currentUserName = 'Ejecutivo Comercial',
+  currentUserRole = 'EJECUTIVO_VENTAS',
+  onRegisterInvoiceFollowUp,
+  onUpdateClientPhone,
+  onOpenRegisterVisitModal,
+  externalOpenIntelligenceRequest,
 }) => {
-  // Filtros del panel de Cartera de Clientes
+  const { activePermissions } = useGeoLatinaSystem();
+
+  // Estados de Drawers y Modales
+  const [isPortfolioDrawerOpen, setIsPortfolioDrawerOpen] = useState(false);
+  const [isHistory12MModalOpen, setIsHistory12MModalOpen] = useState(false);
+  const [isIntelligenceModalOpen, setIsIntelligenceModalOpen] = useState(false);
+  const [intelligenceTab, setIntelligenceTab] = useState<'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO'>(
+    'INACTIVOS_FUGA'
+  );
+  const [isInvoicesModalOpen, setIsInvoicesModalOpen] = useState(false);
+
+  // Abrir directamente Inteligencia Comercial en la pestaña solicitada desde el Hub de Control Vital (solo una vez por token)
+  const lastHandledIntelTokenRef = useRef<number>(0);
+  useEffect(() => {
+    if (
+      externalOpenIntelligenceRequest &&
+      externalOpenIntelligenceRequest.token !== lastHandledIntelTokenRef.current &&
+      activePermissions.inteligenciaComercial
+    ) {
+      lastHandledIntelTokenRef.current = externalOpenIntelligenceRequest.token;
+      setIntelligenceTab(externalOpenIntelligenceRequest.tab);
+      setIsIntelligenceModalOpen(true);
+    }
+  }, [externalOpenIntelligenceRequest, activePermissions.inteligenciaComercial]);
+
+  // Filtros del Drawer de Cartera de Clientes
   const [clientSearch, setClientSearch] = useState<string>('');
-  const [attentionStatusFilter, setAttentionStatusFilter] = useState<'TODOS' | ClientAttentionStatus>('TODOS');
+  const [attentionStatusFilter, setAttentionStatusFilter] = useState<'TODOS' | ClientAttentionStatus>(
+    'TODOS'
+  );
 
   // Controles de Ordenamiento, Marca y Subgrupo del CUADRO 1 (12 Meses)
   const [sortBy12M, setSortBy12M] = useState<'VALOR_DESC' | 'CANTIDAD_DESC'>('VALOR_DESC');
   const [brandFilter12M, setBrandFilter12M] = useState<'TODOS' | ProductBrand>('TODOS');
   const [subgrupoFilter12M, setSubgrupoFilter12M] = useState<'TODOS' | ProductSubgroup>('TODOS');
 
-  // Pestaña activa del CUADRO 2 (Inteligencia Comercial por Subgrupo y Productos Inactivos)
-  const [activeCuadro2Mode, setActiveCuadro2Mode] = useState<
-    'AMBOS' | 'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO'
-  >('AMBOS');
-  const [opportunityBrandFilter, setOpportunityBrandFilter] = useState<'TODOS' | ProductBrand>('TODOS');
-  const [opportunitySubgrupoFilter, setOpportunitySubgrupoFilter] = useState<'TODOS' | ProductSubgroup>('TODOS');
+  // Filtros del Modal de Inteligencia Comercial (CUADRO 2)
+  const [opportunityBrandFilter, setOpportunityBrandFilter] = useState<'TODOS' | ProductBrand>(
+    'TODOS'
+  );
+  const [opportunitySubgrupoFilter, setOpportunitySubgrupoFilter] = useState<
+    'TODOS' | ProductSubgroup
+  >('TODOS');
 
   // Filtrado en tiempo real de la lista de clientes
   const visibleClients = useMemo(() => {
@@ -102,7 +170,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     });
   }, [clients, clientSearch, attentionStatusFilter]);
 
-  // Determina si hay un cliente individual seleccionado o si estamos en modo "Todos los Clientes" (Consolidado General)
+  // Cliente individual seleccionado o modo Consolidado General ("ALL")
   const selectedIndividualClient: ClientPortfolioRecord | null = useMemo(() => {
     if (!selectedClientId || selectedClientId === 'ALL') return null;
     return (
@@ -114,7 +182,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
 
   const isAllClientsConsolidatedMode = !selectedIndividualClient;
 
-  // Registro activo para Cuadro 1 y Cuadro 2: cliente individual o Consolidado General de Toda la Cartera
+  // Registro activo: cliente individual o Consolidado General de Toda la Cartera
   const activeClient: ClientPortfolioRecord | null = useMemo(() => {
     if (selectedIndividualClient) return selectedIndividualClient;
     const baseList = visibleClients.length > 0 ? visibleClients : clients;
@@ -125,16 +193,24 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     );
   }, [selectedIndividualClient, visibleClients, clients]);
 
-  // Toggle al hacer clic sobre un cliente de la lista: si ya está activo, se deselecciona ("ALL")
-  const handleToggleClientSelection = (clientId: string) => {
-    if (selectedClientId === clientId) {
-      onSelectClient('ALL');
-    } else {
-      onSelectClient(clientId);
+  // Facturas correspondientes al cliente activo (o a toda la cartera visible si está consolidado)
+  const scopedClientInvoices = useMemo(() => {
+    if (selectedIndividualClient) {
+      return invoices.filter(
+        (inv) =>
+          inv.clientId === selectedIndividualClient.id ||
+          inv.clientRuc === selectedIndividualClient.ruc
+      );
     }
-  };
+    return invoices;
+  }, [invoices, selectedIndividualClient]);
 
-  // CUADRO 1: Historial de Compras de los Últimos 12 Meses ordenado estrictamente de MAYOR a MENOR (DESC)
+  const clientReceivablesKpis = useMemo(
+    () => calculateReceivablesKpis(scopedClientInvoices),
+    [scopedClientInvoices]
+  );
+
+  // CUADRO 1: Historial de Compras de los Últimos 12 Meses
   const rankedPurchases12M = useMemo(() => {
     if (!activeClient) {
       return {
@@ -150,7 +226,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     );
   }, [activeClient, sortBy12M, brandFilter12M, subgrupoFilter12M]);
 
-  // CUADRO 2: Motor de Inteligencia Comercial por Subgrupo y Productos que ha Dejado de Comprar
+  // CUADRO 2: Inteligencia Comercial por Subgrupo y Productos Inactivos
   const subgroupIntelligence = useMemo(() => {
     if (!activeClient) {
       return {
@@ -163,7 +239,6 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     return analyzeSubgroupAndChurnIntelligence(activeClient, committedOpportunities);
   }, [activeClient, committedOpportunities]);
 
-  // También mantenemos el arreglo clásico para exportación PDF
   const classicOpportunityAnalysis = useMemo(() => {
     if (!activeClient) {
       return {
@@ -177,7 +252,6 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     return analyzeClientProductOpportunities(activeClient, committedOpportunities);
   }, [activeClient, committedOpportunities]);
 
-  // Filtrado de A) Productos que ha Dejado de Comprar
   const filteredInactiveProducts = useMemo(() => {
     return subgroupIntelligence.inactiveProducts.filter((item) => {
       if (opportunityBrandFilter !== 'TODOS' && item.brand !== opportunityBrandFilter) {
@@ -190,7 +264,6 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     });
   }, [subgroupIntelligence.inactiveProducts, opportunityBrandFilter, opportunitySubgrupoFilter]);
 
-  // Filtrado de B) Expansión de Productos del Mismo Subgrupo
   const filteredSubgroupExpansions = useMemo(() => {
     return subgroupIntelligence.subgroupExpansions
       .filter((grp) =>
@@ -205,7 +278,16 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
       .filter((grp) => grp.suggestedSameSubgroupProducts.length > 0);
   }, [subgroupIntelligence.subgroupExpansions, opportunityBrandFilter, opportunitySubgrupoFilter]);
 
-  // Convierte un producto inactivo o sugerencia de subgrupo en ProductOpportunityRecommendation para agendar/cotizar
+  const totalSuggestedSubgroupSkus = useMemo(
+    () =>
+      subgroupIntelligence.subgroupExpansions.reduce(
+        (sum, grp) => sum + grp.suggestedSameSubgroupProducts.length,
+        0
+      ),
+    [subgroupIntelligence.subgroupExpansions]
+  );
+
+  // Handlers de compromisos comerciales (preservan 100% la lógica)
   const handleCommitInactiveProduct = (item: InactiveChurnProductAlert) => {
     if (!activeClient) return;
     const rec: ProductOpportunityRecommendation = {
@@ -254,10 +336,30 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     onScheduleOpportunityCommitment(activeClient, rec);
   };
 
+  const handleSelectClientFromDrawer = (clientId: string) => {
+    if (selectedClientId === clientId) {
+      onSelectClient('ALL');
+    } else {
+      onSelectClient(clientId);
+    }
+    setIsPortfolioDrawerOpen(false);
+  };
+
+  const openIntelligenceOnTab = (tab: 'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO') => {
+    setIntelligenceTab(tab);
+    setIsIntelligenceModalOpen(true);
+  };
+
   if (!activeClient) {
     return (
-      <div className="w-full flex-1 flex items-center justify-center p-8 text-slate-400">
-        No existen clientes disponibles en el filtro jerárquico seleccionado.
+      <div className="w-full flex-1 flex flex-col items-center justify-center p-10 text-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
+        <Building2 className="w-10 h-10 text-slate-300 dark:text-slate-600 mb-3" />
+        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+          No existen clientes disponibles en el alcance seleccionado.
+        </p>
+        <p className="text-xs mt-1">
+          Ajusta el Filtro de Alcance ERP en la barra superior para consultar otra zona o ejecutivo.
+        </p>
       </div>
     );
   }
@@ -274,107 +376,623 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
         )
       : 0;
 
+  const cleanPhoneDigits = (activeClient.contactoTelefono || '').replace(/[^\d]/g, '');
+  const whatsappNumber = cleanPhoneDigits.startsWith('0')
+    ? `593${cleanPhoneDigits.slice(1)}`
+    : cleanPhoneDigits;
+
   return (
-    <div className="w-full max-w-full flex-1 min-h-0 flex flex-col gap-3 p-2.5 sm:p-3.5 bg-[#070d1e] text-slate-100 overflow-x-hidden">
-      {/* FILA SUPERIOR: SELECTOR DE CARTERA CON OPCIÓN DE DESELECCIONAR + TARJETA EJECUTIVA (100% WIDTH) */}
-      <div className="w-full max-w-full grid grid-cols-1 xl:grid-cols-12 gap-3 shrink-0">
-        {/* Panel Selector de Cartera de Clientes (5 cols en XL) */}
-        <div className="xl:col-span-5 bg-slate-900/95 border border-slate-800 rounded-xl p-3 flex flex-col gap-2.5 shadow-lg">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
-              <h2 className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
-                👥 Cartera de Clientes ({visibleClients.length})
-              </h2>
+    <div className="w-full max-w-full flex-1 min-h-0 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6">
+        {/* =====================================================================
+            1. HERO CARD LIMPIO DEL CLIENTE ACTIVO (O CONSOLIDADO GENERAL)
+            ===================================================================== */}
+        <section
+          data-testid="client-hero-card"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-xs"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            {/* Identidad y Contacto del Cliente */}
+            <div className="space-y-2.5 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-mono font-semibold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 px-2.5 py-0.5 rounded-lg">
+                  {activeClient.codigoLatinaSoft}
+                </span>
+                <span className="font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 rounded-lg">
+                  {activeClient.categoria}
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 font-mono">
+                  RUC: <strong className="text-slate-800 dark:text-slate-100">{activeClient.ruc}</strong>
+                </span>
+                {!isAllClientsConsolidatedMode && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectClient('ALL')}
+                    className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white text-[11px] font-semibold px-2 py-0.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    title="Deseleccionar cliente y ver el consolidado de toda la cartera"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Ver Consolidado</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                  {activeClient.razonSocial}
+                </h1>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>
+                    {activeClient.ciudad} — {activeClient.sector}
+                  </span>
+                </span>
+
+                <span className="inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>
+                    {activeClient.contactoNombre}
+                    {activeClient.contactoTelefono ? ` · ${activeClient.contactoTelefono}` : ''}
+                  </span>
+                </span>
+
+                {/* Accesos directos a Llamar y WhatsApp cuando hay teléfono válido */}
+                {!isAllClientsConsolidatedMode && cleanPhoneDigits.length >= 7 && (
+                  <div className="inline-flex items-center gap-2">
+                    <a
+                      href={`tel:${cleanPhoneDigits}`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors"
+                    >
+                      <Phone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span>Llamar</span>
+                    </a>
+                    <a
+                      href={`https://wa.me/${whatsappNumber}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 text-xs font-semibold transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-xs text-slate-500 dark:text-slate-400 pt-0.5">
+                Ejecutivo asignado:{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {activeClient.executiveName}
+                </strong>{' '}
+                · Supervisor: {activeClient.supervisorName}
+              </div>
             </div>
 
-            {/* Botón Destacado en la Cabecera: "🔄 Deseleccionar Cliente / Ver Todos los Clientes" */}
+            {/* Acciones Principales del Hero */}
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                data-testid="open-portfolio-drawer-btn"
+                onClick={() => setIsPortfolioDrawerOpen(true)}
+                className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Building2 className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                <span>Cambiar Cliente ({clients.length})</span>
+              </button>
+
+              {(activePermissions.mapaSatelital || activePermissions.registrarCerrarVisita) && (
+                <button
+                  type="button"
+                  data-testid="hero-start-visit-maps-btn"
+                  onClick={() => {
+                    if (activePermissions.mapaSatelital) {
+                      onNavigateToClientOnMap(
+                        selectedIndividualClient || visibleClients[0] || activeClient
+                      );
+                    } else if (onOpenRegisterVisitModal) {
+                      onOpenRegisterVisitModal();
+                    }
+                  }}
+                  className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs sm:text-sm shadow-sm shadow-amber-500/20 flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer whitespace-nowrap"
+                >
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  <span>
+                    {activePermissions.mapaSatelital
+                      ? 'Iniciar Visita / Google Maps'
+                      : 'Registrar Visita'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* =====================================================================
+            2. 4 TARJETAS KPI INTERACTIVAS (CLICABLES CON EFECTO HOVER)
+            ===================================================================== */}
+        <section
+          aria-label="Indicadores Clave del Cliente"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+        >
+          {/* KPI 1: Cupo de Crédito */}
+          {activePermissions.verCupoSaldoCredito ? (
             <button
               type="button"
-              onClick={() => onSelectClient('ALL')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-black flex items-center gap-1.5 transition-all cursor-pointer border ${
-                isAllClientsConsolidatedMode
-                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300 shadow-sm'
-                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400 shadow-md'
-              }`}
-              title="Deseleccionar el cliente actual y mostrar el Consolidado General de Toda la Cartera"
+              data-testid="kpi-credit-limit-card"
+              onClick={() => {
+                if (activePermissions.facturasCobros) setIsInvoicesModalOpen(true);
+              }}
+              className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3 cursor-pointer"
             >
-              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-              <span>🔄 Deseleccionar Cliente / Ver Todos los Clientes</span>
-            </button>
-          </div>
-
-          {/* Pastilla de Estado Actual de Selección (con botón rápido "X" si hay un cliente seleccionado) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
-            {isAllClientsConsolidatedMode ? (
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-400">
-                <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  Vista Activa: <strong>Todos los Clientes (Consolidado General de Cartera)</strong>
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  {isAllClientsConsolidatedMode ? 'Cupo Consolidado' : 'Cupo de Crédito'}
                 </span>
+                <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-amber-500 transition-colors" />
               </div>
-            ) : (
-              <div className="flex items-center justify-between gap-2 w-full">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[10px] uppercase font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
-                    Cliente Activo
-                  </span>
-                  <span className="text-xs font-black text-white truncate">
-                    {selectedIndividualClient?.razonSocial}
+              <div className="text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums tracking-tight">
+                ${activeClient.cupoCreditoUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>Uso actual de línea</span>
+                  <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                    {creditUsagePercent}%
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onSelectClient('ALL')}
-                  aria-label="Quitar filtro de cliente seleccionado"
-                  className="px-2 py-0.5 rounded bg-red-500/25 hover:bg-red-500/40 border border-red-500/50 text-red-200 text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
-                  title="Quitar selección de cliente (Ver Todos)"
-                >
-                  <X className="w-3 h-3" />
-                  <span>X</span>
-                </button>
+                <div className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-slate-700 dark:bg-slate-300 rounded-full transition-all"
+                    style={{ width: `${creditUsagePercent}%` }}
+                  />
+                </div>
               </div>
-            )}
-          </div>
-
-          {/* Buscador y Filtros Rápidos de Estado */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={clientSearch}
-                onChange={(e) => setClientSearch(e.target.value)}
-                placeholder="Buscar Razón Social, RUC, Código LatinaSoft, Ciudad..."
-                className="w-full bg-slate-950 border border-slate-700/80 rounded-lg pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-              />
+            </button>
+          ) : (
+            <div
+              data-testid="credit-kpi-restricted"
+              className="bg-slate-100/80 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-5 flex flex-col justify-between gap-2 text-slate-500 dark:text-slate-400"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">Cupo de Crédito</span>
+                <Lock className="w-4 h-4 text-slate-400" />
+              </div>
+              <div className="text-sm font-bold text-slate-600 dark:text-slate-300">
+                Restringido por perfil
+              </div>
+              <div className="text-[11px]">
+                Dato financiero oculto en la configuración activa.
+              </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
-              {(['TODOS', 'ACTIVO', 'EN_RIESGO_FUGA', 'SEGUIMIENTO_COBRO'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setAttentionStatusFilter(st)}
-                  className={`px-2 py-1 rounded text-[10px] font-bold transition-colors cursor-pointer ${
-                    attentionStatusFilter === st
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
+          )}
+
+          {/* KPI 2: Saldo Disponible */}
+          {activePermissions.verCupoSaldoCredito ? (
+            <button
+              type="button"
+              data-testid="kpi-available-balance-card"
+              onClick={() => setIsHistory12MModalOpen(true)}
+              className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-500/40 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3 cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Saldo Disponible
+                </span>
+                <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-emerald-500 transition-colors" />
+              </div>
+              <div className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums tracking-tight">
+                ${activeClient.saldoDisponibleUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1">
+                  <Wallet className="w-3.5 h-3.5" />
+                  Habilitado para pedidos
+                </span>
+                <span className="text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 font-medium">
+                  Ver 12M
+                </span>
+              </div>
+            </button>
+          ) : (
+            <div className="bg-slate-100/80 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-5 flex flex-col justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold">Saldo Disponible</span>
+                <Lock className="w-4 h-4 text-slate-400" />
+              </div>
+              <div className="text-sm font-bold text-slate-600 dark:text-slate-300">
+                Restringido por perfil
+              </div>
+              <div className="text-[11px]">
+                Consulte con Supervisión o Cobranza.
+              </div>
+            </div>
+          )}
+
+          {/* KPI 3: Valor en Riesgo (Inactivos) -> Abre Inteligencia Comercial en Tab A */}
+          {activePermissions.inteligenciaComercial && (
+            <button
+              type="button"
+              data-testid="kpi-value-at-risk-btn"
+              onClick={() => openIntelligenceOnTab('INACTIVOS_FUGA')}
+              className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-red-300 dark:hover:border-red-500/40 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3 cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Valor en Riesgo (Inactivos)
+                </span>
+                <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-red-500 transition-colors" />
+              </div>
+              <div className="text-2xl font-extrabold text-red-600 dark:text-red-400 tabular-nums tracking-tight">
+                ${subgroupIntelligence.totalValueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                <span className="text-xs font-semibold text-slate-400 ml-1">/mes</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-red-600 dark:text-red-400 font-medium flex items-center gap-1">
+                  <TrendingDown className="w-3.5 h-3.5" />
+                  {subgroupIntelligence.inactiveProducts.length} SKUs sin compra
+                </span>
+                <span className="text-slate-400 group-hover:text-red-600 dark:group-hover:text-red-400 font-medium">
+                  Recuperar
+                </span>
+              </div>
+            </button>
+          )}
+
+          {/* KPI 4: Expansión Mismo Subgrupo -> Abre Inteligencia Comercial en Tab B */}
+          {activePermissions.inteligenciaComercial && (
+            <button
+              type="button"
+              data-testid="kpi-subgroup-expansion-btn"
+              onClick={() => openIntelligenceOnTab('EXPANSION_SUBGRUPO')}
+              className="group text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-300 dark:hover:border-amber-500/40 rounded-2xl p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between gap-3 cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                  Expansión Mismo Subgrupo
+                </span>
+                <ArrowUpRight className="w-4 h-4 text-slate-300 group-hover:text-amber-500 transition-colors" />
+              </div>
+              <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums tracking-tight">
+                +${subgroupIntelligence.totalSubgroupExpansionMonthlyUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                <span className="text-xs font-semibold text-slate-400 ml-1">/mes</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-600 dark:text-slate-300 font-medium flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  {totalSuggestedSubgroupSkus} SKUs en {subgroupIntelligence.subgroupExpansions.length} subgrupos
+                </span>
+                <span className="text-slate-400 group-hover:text-amber-600 dark:group-hover:text-amber-400 font-medium">
+                  Explorar
+                </span>
+              </div>
+            </button>
+          )}
+        </section>
+
+        {/* =====================================================================
+            3. BARRA DE ACCESOS RÁPIDOS A MÓDULOS EN MODAL / VENTANA EMERGENTE
+            ===================================================================== */}
+        <section
+          aria-label="Accesos Rápidos de Gestión Comercial"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
+        >
+          {/* Botón 1: Historial 12M */}
+          <button
+            type="button"
+            data-testid="quick-action-history-12m"
+            onClick={() => setIsHistory12MModalOpen(true)}
+            className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-2xl p-4 flex items-center gap-3.5 text-left transition-all shadow-xs hover:shadow-sm cursor-pointer"
+          >
+            <div className="w-11 h-11 rounded-xl bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                Historial 12M
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                ${rankedPurchases12M.totals.totalSalesUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} · {rankedPurchases12M.items.length} SKUs
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-amber-500 group-hover:translate-x-0.5 transition-all shrink-0" />
+          </button>
+
+          {/* Botón 2: Inteligencia Comercial */}
+          {activePermissions.inteligenciaComercial && (
+            <button
+              type="button"
+              data-testid="quick-action-intelligence"
+              onClick={() => openIntelligenceOnTab('INACTIVOS_FUGA')}
+              className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-2xl p-4 flex items-center gap-3.5 text-left transition-all shadow-xs hover:shadow-sm cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                <Rocket className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                  Inteligencia Comercial
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  {subgroupIntelligence.inactiveProducts.length} fuga · {totalSuggestedSubgroupSkus} oportunidades
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-amber-500 group-hover:translate-x-0.5 transition-all shrink-0" />
+            </button>
+          )}
+
+          {/* Botón 3: Facturas / Cobros */}
+          {activePermissions.facturasCobros && (
+            <button
+              type="button"
+              data-testid="quick-action-invoices"
+              onClick={() => setIsInvoicesModalOpen(true)}
+              className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-amber-400 dark:hover:border-amber-500/50 rounded-2xl p-4 flex items-center gap-3.5 text-left transition-all shadow-xs hover:shadow-sm cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-xl bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                <CreditCard className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                  Facturas / Cobros
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                  ${clientReceivablesKpis.totalPortfolioUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} · {scopedClientInvoices.length} fact.
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-amber-500 group-hover:translate-x-0.5 transition-all shrink-0" />
+            </button>
+          )}
+
+          {/* Botón 4: + Registrar / Cerrar Visita */}
+          {activePermissions.registrarCerrarVisita && (
+            <button
+              type="button"
+              data-testid="quick-action-register-visit"
+              onClick={() => {
+                if (onOpenRegisterVisitModal) {
+                  onOpenRegisterVisitModal();
+                } else {
+                  onNavigateToClientOnMap(
+                    selectedIndividualClient || visibleClients[0] || activeClient
+                  );
+                }
+              }}
+              className="group bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-500/50 rounded-2xl p-4 flex items-center gap-3.5 text-left transition-all shadow-xs hover:shadow-sm cursor-pointer"
+            >
+              <div className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Plus className="w-5 h-5 stroke-[2.5]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                  Registrar / Cerrar Visita
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Check-in GPS y evidencia en campo
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-slate-300 group-hover:text-emerald-500 group-hover:translate-x-0.5 transition-all shrink-0" />
+            </button>
+          )}
+        </section>
+
+        {/* =====================================================================
+            4. RESUMEN EJECUTIVO LIGERO (SIN SOBRECARGA VISUAL)
+            ===================================================================== */}
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          {/* Resumen Top 4 Productos 12M */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Principales Productos Comprados (12M)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Mix Latina ${rankedPurchases12M.totals.latinaSalesUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })} · Induless ${rankedPurchases12M.totals.indulessSalesUsd.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsHistory12MModalOpen(true)}
+                className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span>Ver tabla completa</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              {rankedPurchases12M.items.slice(0, 4).map((item) => (
+                <div
+                  key={item.sku}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
                 >
-                  {st === 'TODOS'
-                    ? 'Todos'
-                    : st === 'ACTIVO'
-                    ? 'Activos'
-                    : st === 'EN_RIESGO_FUGA'
-                    ? 'Fuga'
-                    : 'Cobro'}
-                </button>
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-900 dark:text-white truncate">
+                      {item.productName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2 mt-0.5">
+                      <span className="font-mono">{item.sku}</span>
+                      <span>·</span>
+                      <span>{item.subgrupo}</span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        Últ. ${item.lastUnitPriceSoldUsd.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-slate-900 dark:text-white tabular-nums">
+                      ${item.totalSalesUsd12M.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      {item.totalQuantity12M.toLocaleString('en-US')} {item.unitLabel}
+                    </div>
+                  </div>
+                </div>
               ))}
             </div>
           </div>
 
-          {/* Lista de clientes: clic sobre el cliente activo lo DESELECCIONA */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
+          {/* Resumen Oportunidades y Alertas Prioritarias */}
+          {activePermissions.inteligenciaComercial && (
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-xs flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Enfoque Recomendado para la Visita de Hoy
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Prioridades de recuperación y expansión Latina &amp; Induless
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openIntelligenceOnTab('INACTIVOS_FUGA')}
+                className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <span>Abrir análisis</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {subgroupIntelligence.inactiveProducts.slice(0, 2).map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3 rounded-xl bg-red-50/60 dark:bg-red-950/20 border border-red-200/70 dark:border-red-900/50 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                      Reactivar · {item.daysWithoutPurchase} días sin comprar
+                    </div>
+                    <div className="font-semibold text-slate-900 dark:text-white truncate mt-0.5">
+                      {item.productName}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-red-600 dark:text-red-400 tabular-nums">
+                      ${item.valueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openIntelligenceOnTab('INACTIVOS_FUGA')}
+                      className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                    >
+                      Ver detalle
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+              {subgroupIntelligence.subgroupExpansions.slice(0, 2).map((grp) => {
+                const topSug = grp.suggestedSameSubgroupProducts[0];
+                if (!topSug) return null;
+                return (
+                  <div
+                    key={topSug.id}
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                        Expansión · {grp.subgrupo}
+                      </div>
+                      <div className="font-semibold text-slate-900 dark:text-white truncate mt-0.5">
+                        {topSug.productName}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        +${topSug.estimatedMonthlyOpportunityUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openIntelligenceOnTab('EXPANSION_SUBGRUPO')}
+                        className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                      >
+                        Cotizar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          )}
+        </section>
+      </div>
+
+      {/* =========================================================================
+          DRAWER LATERAL IZQUIERDO: CARTERA DE CLIENTES (SE AUTO-CIERRA AL ELEGIR)
+          ========================================================================= */}
+      <SlideOverDrawer
+        isOpen={isPortfolioDrawerOpen}
+        onClose={() => setIsPortfolioDrawerOpen(false)}
+        side="left"
+        title="Cartera de Clientes"
+        subtitle={`${visibleClients.length} cuentas disponibles en tu alcance`}
+        icon={<Building2 className="w-5 h-5" />}
+        widthClass="max-w-md"
+        testId="portfolio-left-drawer"
+      >
+        <div className="p-4 space-y-3.5">
+          {/* Botón Ver Todos los Clientes / Consolidado */}
+          <button
+            type="button"
+            onClick={() => {
+              onSelectClient('ALL');
+              setIsPortfolioDrawerOpen(false);
+            }}
+            className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer ${
+              isAllClientsConsolidatedMode
+                ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-slate-950 shadow-xs'
+            }`}
+          >
+            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+            <span>Deseleccionar Cliente / Ver Todos los Clientes</span>
+          </button>
+
+          {/* Buscador */}
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={clientSearch}
+              onChange={(e) => setClientSearch(e.target.value)}
+              placeholder="Buscar Razón Social, RUC, Código o Ciudad..."
+              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          {/* Filtros de estado: Todos, Activos, Fuga, Cobro */}
+          <div className="grid grid-cols-4 gap-1.5 bg-slate-200/60 dark:bg-slate-800/80 p-1 rounded-xl">
+            {(['TODOS', 'ACTIVO', 'EN_RIESGO_FUGA', 'SEGUIMIENTO_COBRO'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setAttentionStatusFilter(st)}
+                className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  attentionStatusFilter === st
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {st === 'TODOS'
+                  ? 'Todos'
+                  : st === 'ACTIVO'
+                  ? 'Activos'
+                  : st === 'EN_RIESGO_FUGA'
+                  ? 'Fuga'
+                  : 'Cobro'}
+              </button>
+            ))}
+          </div>
+
+          {/* Lista de Clientes */}
+          <div className="space-y-2">
             {visibleClients.map((cli) => {
               const isSelected = selectedIndividualClient?.id === cli.id;
               const cliTotal12M = cli.purchases12M.reduce((s, p) => s + p.totalSalesUsd12M, 0);
@@ -382,41 +1000,46 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                 <button
                   key={cli.id}
                   type="button"
-                  onClick={() => handleToggleClientSelection(cli.id)}
-                  title={
+                  data-testid={`drawer-client-item-${cli.id}`}
+                  onClick={() => handleSelectClientFromDrawer(cli.id)}
+                  className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col gap-1.5 ${
                     isSelected
-                      ? 'Haz clic nuevamente para deseleccionar este cliente y ver Todos los Clientes'
-                      : `Seleccionar ${cli.razonSocial}`
-                  }
-                  className={`text-left p-2 rounded-lg border transition-all cursor-pointer flex flex-col justify-between gap-1 ${
-                    isSelected
-                      ? 'bg-amber-500/20 border-amber-400 text-white shadow-md ring-1 ring-amber-400/50'
-                      : 'bg-slate-950/80 border-slate-800/90 text-slate-300 hover:bg-slate-800/70'
+                      ? 'bg-amber-50/80 dark:bg-amber-500/15 border-amber-400 dark:border-amber-500 shadow-xs'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-1.5 w-full">
-                    <span className="text-xs font-bold truncate">{cli.razonSocial}</span>
-                    {isSelected ? (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black shrink-0 inline-flex items-center gap-0.5">
-                        ACTIVO · X
-                      </span>
-                    ) : (
-                      <span
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
-                          cli.estadoAtencion === 'ACTIVO'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : cli.estadoAtencion === 'EN_RIESGO_FUGA'
-                            ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                        }`}
-                      >
-                        {cli.estadoAtencion.replace(/_/g, ' ')}
-                      </span>
-                    )}
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {cli.razonSocial}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {cli.ciudad} · {cli.sector}
+                      </div>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                        isSelected
+                          ? 'bg-amber-500 text-slate-950 font-bold'
+                          : cli.estadoAtencion === 'ACTIVO'
+                          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : cli.estadoAtencion === 'EN_RIESGO_FUGA'
+                          ? 'bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300'
+                          : 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {isSelected
+                        ? 'Activo'
+                        : cli.estadoAtencion === 'ACTIVO'
+                        ? 'Activo'
+                        : cli.estadoAtencion === 'EN_RIESGO_FUGA'
+                        ? 'Fuga'
+                        : 'Cobro'}
+                    </span>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400">
-                    <span>RUC: {cli.ruc}</span>
-                    <strong className="text-emerald-400 font-extrabold">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <span className="font-mono">RUC: {cli.ruc}</span>
+                    <strong className="text-emerald-700 dark:text-emerald-400 font-bold tabular-nums">
                       12M: ${cliTotal12M.toLocaleString('en-US')}
                     </strong>
                   </div>
@@ -425,264 +1048,186 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
             })}
           </div>
         </div>
+      </SlideOverDrawer>
 
-        {/* Tarjeta Resumen del Cliente Seleccionado o del Consolidado General de Toda la Cartera (7 cols en XL) */}
-        <div className="xl:col-span-7 bg-gradient-to-br from-slate-900 via-[#0d1f38] to-slate-900 border border-slate-700/80 rounded-xl p-3.5 flex flex-col justify-between gap-3 shadow-lg">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase">
-                  {activeClient.codigoLatinaSoft}
-                </span>
-                <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
-                  {activeClient.categoria}
-                </span>
-                <span className="text-xs text-slate-400 font-semibold">
-                  RUC: <strong className="text-slate-100">{activeClient.ruc}</strong>
-                </span>
-              </div>
-              <h3 className="text-base sm:text-lg font-black text-white truncate">
-                {activeClient.razonSocial}
-              </h3>
-              <p className="text-xs text-slate-300 flex flex-wrap items-center gap-2">
-                <span>
-                  📍 {activeClient.ciudad} — {activeClient.sector}
-                </span>
-                <span className="text-slate-600">|</span>
-                <span className="inline-flex items-center gap-1 text-slate-300">
-                  <Phone className="w-3 h-3 text-emerald-400" />
-                  {activeClient.contactoNombre} ({activeClient.contactoTelefono})
-                </span>
-              </p>
+      {/* =========================================================================
+          MODAL AMPLIO: HISTORIAL DE COMPRAS 12 MESES (CUADRO 1 COMPLETO)
+          ========================================================================= */}
+      <ModalShell
+        isOpen={isHistory12MModalOpen}
+        onClose={() => setIsHistory12MModalOpen(false)}
+        title="Historial de Compras — Últimos 12 Meses"
+        subtitle={`${activeClient.razonSocial} · Ranking de Mayor a Menor con Subgrupo y Último Precio Vendido`}
+        icon={<BarChart3 className="w-5 h-5" />}
+        maxWidthClass="max-w-7xl"
+        testId="modal-history-12m"
+        headerActions={
+          activePermissions.exportarHistorial12M ? (
+            <div className="hidden sm:flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="export-12m-pdf-btn"
+                onClick={() =>
+                  exportClientCommercialAnalysisPdf(
+                    activeClient,
+                    rankedPurchases12M.items,
+                    rankedPurchases12M.totals,
+                    classicOpportunityAnalysis.all
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-500/15 dark:hover:bg-red-500/25 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Exportar PDF 12M</span>
+              </button>
+              <button
+                type="button"
+                data-testid="export-12m-csv-btn"
+                onClick={() =>
+                  exportClientPurchases12MCsv(
+                    activeClient,
+                    rankedPurchases12M.items,
+                    rankedPurchases12M.totals
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Exportar CSV</span>
+              </button>
+            </div>
+          ) : undefined
+        }
+      >
+        <div className="space-y-4">
+          {/* Controles de Ordenamiento, Subgrupo y Marca */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mr-1">
+                <ArrowDownWideNarrow className="w-4 h-4 text-amber-500" />
+                Ordenar:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSortBy12M('VALOR_DESC')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  sortBy12M === 'VALOR_DESC'
+                    ? 'bg-amber-500 text-slate-950 font-bold'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                }`}
+              >
+                Mayor Valor ($ USD)
+              </button>
+              <button
+                type="button"
+                onClick={() => setSortBy12M('CANTIDAD_DESC')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  sortBy12M === 'CANTIDAD_DESC'
+                    ? 'bg-amber-500 text-slate-950 font-bold'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                }`}
+              >
+                Mayor Cantidad
+              </button>
             </div>
 
-            {/* Botones de Acción Rápida */}
-            <div className="flex flex-wrap sm:flex-col items-stretch sm:items-end gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* Subgrupo */}
+              <div className="flex items-center gap-1.5">
+                <Filter className="w-3.5 h-3.5 text-slate-400" />
+                <select
+                  aria-label="Filtrar por Subgrupo"
+                  value={subgrupoFilter12M}
+                  onChange={(e) =>
+                    setSubgrupoFilter12M(e.target.value as 'TODOS' | ProductSubgroup)
+                  }
+                  className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer"
+                >
+                  <option value="TODOS">
+                    Todos los Subgrupos ({ALL_PRODUCT_SUBGROUPS.length})
+                  </option>
+                  {ALL_PRODUCT_SUBGROUPS.map((sg) => (
+                    <option key={sg} value={sg}>
+                      {sg}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Marca */}
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
+                {(['TODOS', 'LATINA', 'INDULESS'] as const).map((brand) => (
+                  <button
+                    key={brand}
+                    type="button"
+                    onClick={() => setBrandFilter12M(brand)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                      brandFilter12M === brand
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {brand}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Botones de exportación en móvil */}
+          {activePermissions.exportarHistorial12M && (
+            <div className="flex sm:hidden items-center gap-2">
               <button
                 type="button"
                 onClick={() =>
-                  onNavigateToClientOnMap(
-                    selectedIndividualClient || visibleClients[0] || activeClient
+                  exportClientCommercialAnalysisPdf(
+                    activeClient,
+                    rankedPurchases12M.items,
+                    rankedPurchases12M.totals,
+                    classicOpportunityAnalysis.all
                   )
                 }
-                className="px-3.5 py-2 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 font-black text-xs shadow-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                className="flex-1 py-2 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5"
               >
-                <MapPin className="w-4 h-4 shrink-0" />
-                <span>📍 Ver en Google Maps / Iniciar Visita</span>
+                <FileText className="w-3.5 h-3.5" />
+                <span>PDF 12M</span>
               </button>
-              <span className="text-[10px] text-slate-400 font-semibold text-right">
-                Ejecutivo: <strong className="text-amber-300">{activeClient.executiveName}</strong> · Sup:{' '}
-                {activeClient.supervisorName}
-              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  exportClientPurchases12MCsv(
+                    activeClient,
+                    rankedPurchases12M.items,
+                    rankedPurchases12M.totals
+                  )
+                }
+                className="flex-1 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
             </div>
-          </div>
+          )}
 
-          {/* Indicadores financieros y de inteligencia comercial del cliente o consolidado */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-800/90">
-            <div className="bg-slate-950/75 border border-slate-800 rounded-lg px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">
-                {isAllClientsConsolidatedMode ? 'Cupo Consolidado' : 'Cupo de Crédito'}
-              </div>
-              <div className="text-sm font-black text-white">
-                ${activeClient.cupoCreditoUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </div>
-              <div className="text-[10px] text-slate-400">Uso actual: {creditUsagePercent}%</div>
-            </div>
-
-            <div className="bg-slate-950/75 border border-slate-800 rounded-lg px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">Saldo Disponible</div>
-              <div className="text-sm font-black text-emerald-400">
-                ${activeClient.saldoDisponibleUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-              </div>
-              <div className="text-[10px] text-emerald-300/80">Habilitado para pedidos</div>
-            </div>
-
-            <div className="bg-slate-950/75 border border-slate-800 rounded-lg px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">
-                Valor en Riesgo (Inactivos)
-              </div>
-              <div className="text-sm font-black text-red-400">
-                ${subgroupIntelligence.totalValueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
-              </div>
-              <div className="text-[10px] text-red-300/80">
-                {subgroupIntelligence.inactiveProducts.length} SKUs que dejó de comprar
-              </div>
-            </div>
-
-            <div className="bg-slate-950/75 border border-slate-800 rounded-lg px-2.5 py-1.5">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">
-                Expansión Mismo Subgrupo
-              </div>
-              <div className="text-sm font-black text-sky-400">
-                +${subgroupIntelligence.totalSubgroupExpansionMonthlyUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
-              </div>
-              <div className="text-[10px] text-sky-300/80">
-                {subgroupIntelligence.subgroupExpansions.length} Subgrupos con potencial
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* FILA PRINCIPAL EN GRID FLUIDO 100% (CUADRO 1: HISTORIAL 12M CON SUBGRUPO Y ÚLTIMO PRECIO + CUADRO 2: SUBGRUPO & FUGA) */}
-      <div className="w-full max-w-full flex-1 grid grid-cols-1 2xl:grid-cols-12 gap-3 min-h-0">
-        {/* =========================================================================
-            CUADRO 1: HISTORIAL DE COMPRAS DE LOS ÚLTIMOS 12 MESES (DE MAYOR A MENOR)
-            INCLUYE COLUMNA `SUBGRUPO` Y `ÚLTIMO PRECIO VENDIDO ($)`
-            ========================================================================= */}
-        <section className="2xl:col-span-7 bg-slate-900/95 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3 shadow-xl min-w-0">
-          <div className="flex flex-col gap-2.5">
-            {/* Encabezado y Exportaciones PDF/CSV */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2 border-b border-slate-800">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-amber-400 shrink-0" />
-                  <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
-                    📊 CUADRO 1 · Historial de Compras Últimos 12 Meses (De Mayor a Menor)
-                  </h3>
-                  {isAllClientsConsolidatedMode && (
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 text-[10px] font-black">
-                      CONSOLIDADO GENERAL ({visibleClients.length} CLIENTES)
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Incluye <strong className="text-amber-300">Subgrupo Comercial LatinaSoft/SYSPRO</strong> y{' '}
-                  <strong className="text-emerald-300">Último Precio Vendido ($) + Fecha</strong>.
-                </p>
-              </div>
-
-              {/* Botones Exportar PDF y CSV */}
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportClientCommercialAnalysisPdf(
-                      activeClient,
-                      rankedPurchases12M.items,
-                      rankedPurchases12M.totals,
-                      classicOpportunityAnalysis.all
-                    )
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 text-red-300 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Exportar PDF 12M</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    exportClientPurchases12MCsv(
-                      activeClient,
-                      rankedPurchases12M.items,
-                      rankedPurchases12M.totals
-                    )
-                  }
-                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Exportar CSV</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Barra de Ordenamiento Interactivo DESC + Filtro Rápido por Subgrupo + Filtro por Marca */}
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-950/90 border border-slate-800/90 rounded-lg p-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1 mr-1">
-                  <ArrowDownWideNarrow className="w-3.5 h-3.5 text-amber-400" />
-                  Ordenar (DESC):
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSortBy12M('VALOR_DESC')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                    sortBy12M === 'VALOR_DESC'
-                      ? 'bg-amber-500 text-slate-950 shadow'
-                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-700'
-                  }`}
-                >
-                  💵 Mayor Valor de Venta ($ USD)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSortBy12M('CANTIDAD_DESC')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                    sortBy12M === 'CANTIDAD_DESC'
-                      ? 'bg-amber-500 text-slate-950 shadow'
-                      : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-700'
-                  }`}
-                >
-                  📦 Mayor Cantidad Comprada
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Filtro Rápido por Subgrupo en la cabecera del Cuadro 1 */}
-                <div className="flex items-center gap-1">
-                  <Filter className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <label htmlFor="cuadro1-subgrupo-select" className="text-[11px] font-bold text-slate-300">
-                    Subgrupo:
-                  </label>
-                  <select
-                    id="cuadro1-subgrupo-select"
-                    value={subgrupoFilter12M}
-                    onChange={(e) =>
-                      setSubgrupoFilter12M(e.target.value as 'TODOS' | ProductSubgroup)
-                    }
-                    className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs font-bold text-amber-300 focus:outline-none focus:border-amber-400 cursor-pointer"
-                  >
-                    <option value="TODOS">Todos los Subgrupos ({ALL_PRODUCT_SUBGROUPS.length})</option>
-                    {ALL_PRODUCT_SUBGROUPS.map((sg) => (
-                      <option key={sg} value={sg}>
-                        {sg}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Filtro por Marca */}
-                <div className="flex items-center gap-1">
-                  {(['TODOS', 'LATINA', 'INDULESS'] as const).map((brand) => (
-                    <button
-                      key={brand}
-                      type="button"
-                      onClick={() => setBrandFilter12M(brand)}
-                      className={`px-2 py-1 rounded-md text-[11px] font-black transition-all cursor-pointer ${
-                        brandFilter12M === brand
-                          ? brand === 'LATINA'
-                            ? 'bg-red-600 text-white shadow'
-                            : brand === 'INDULESS'
-                            ? 'bg-sky-600 text-white shadow'
-                            : 'bg-slate-200 text-slate-950'
-                          : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-                      }`}
-                    >
-                      {brand}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Tabla Responsiva 100% Ancho de Historial 12 Meses con Subgrupo y Último Precio Vendido ($) */}
-            <div className="w-full overflow-x-auto rounded-lg border border-slate-800">
+          {/* Tabla Cómoda y Espaciosa */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
+            <div className="w-full overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-950 text-[10px] font-black uppercase tracking-wider text-slate-400 border-b border-slate-800">
-                    <th className="py-2.5 px-2">Pos.</th>
-                    <th className="py-2.5 px-2">Código SKU</th>
-                    <th className="py-2.5 px-2">Producto</th>
-                    <th className="py-2.5 px-2">Marca</th>
-                    <th className="py-2.5 px-2 text-amber-300">Subgrupo</th>
-                    <th className="py-2.5 px-2 text-right">Cantidad (12M)</th>
-                    <th className="py-2.5 px-2 text-right text-sky-300">Último Precio Vendido ($)</th>
-                    <th className="py-2.5 px-2 text-right">Valor Venta ($ 12M)</th>
-                    <th className="py-2.5 px-2 text-right">% Part.</th>
-                    <th className="py-2.5 px-2">Tendencia 12M</th>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                    <th className="py-3 px-3">Pos.</th>
+                    <th className="py-3 px-3">SKU</th>
+                    <th className="py-3 px-3">Producto</th>
+                    <th className="py-3 px-3">Marca</th>
+                    <th className="py-3 px-3">Subgrupo</th>
+                    <th className="py-3 px-3 text-right">Cantidad (12M)</th>
+                    <th className="py-3 px-3 text-right">Último Precio ($)</th>
+                    <th className="py-3 px-3 text-right">Valor Venta ($ 12M)</th>
+                    <th className="py-3 px-3 text-right">% Part.</th>
+                    <th className="py-3 px-3">Tendencia 12M</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/70 text-xs">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {rankedPurchases12M.items.map((item) => {
                     const maxMonth = Math.max(...item.monthlyTrendUnits, 1);
                     return (
@@ -690,83 +1235,70 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                         key={item.sku}
                         className={`transition-colors ${
                           item.stoppedBuyingLast60To90Days
-                            ? 'bg-red-950/20 hover:bg-red-950/30'
-                            : 'hover:bg-slate-800/50'
+                            ? 'bg-red-50/40 dark:bg-red-950/15 hover:bg-red-50/80 dark:hover:bg-red-950/25'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                         }`}
                       >
-                        <td className="py-2.5 px-2 font-black text-amber-400">
+                        <td className="py-3 px-3 font-bold text-amber-600 dark:text-amber-400 tabular-nums">
                           #{item.rankPosition}
                         </td>
-                        <td className="py-2.5 px-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">
+                        <td className="py-3 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
                           {item.sku}
                         </td>
-                        <td className="py-2.5 px-2 min-w-[180px]">
-                          <div className="font-bold text-white leading-snug">
+                        <td className="py-3 px-3 min-w-[200px]">
+                          <div className="font-semibold text-slate-900 dark:text-white leading-snug">
                             {item.productName}
                           </div>
-                          <div className="text-[10px] text-slate-400">{item.productLine}</div>
+                          <div className="text-[11px] text-slate-400">{item.productLine}</div>
                         </td>
-                        <td className="py-2.5 px-2 whitespace-nowrap">
-                          {item.brand === 'LATINA' ? (
-                            <span className="px-2 py-0.5 rounded bg-red-600/25 border border-red-500/60 text-red-200 text-[10px] font-black tracking-wider">
-                              LATINA
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-sky-600/25 border border-amber-400/60 text-amber-200 text-[10px] font-black tracking-wider">
-                              INDULESS
-                            </span>
-                          )}
-                        </td>
-                        {/* Columna Obligatoria 1: Subgrupo */}
-                        <td className="py-2.5 px-2 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold">
-                            {item.subgrupo}
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              item.brand === 'LATINA'
+                                ? 'bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-500/30'
+                                : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-500/30'
+                            }`}
+                          >
+                            {item.brand}
                           </span>
                         </td>
-                        <td className="py-2.5 px-2 text-right font-extrabold text-slate-100 whitespace-nowrap">
+                        <td className="py-3 px-3 whitespace-nowrap text-slate-700 dark:text-slate-200 font-medium">
+                          {item.subgrupo}
+                        </td>
+                        <td className="py-3 px-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
                           {item.totalQuantity12M.toLocaleString('en-US')}{' '}
-                          <span className="text-[10px] font-normal text-slate-400">
+                          <span className="text-[11px] font-normal text-slate-400">
                             {item.unitLabel}
                           </span>
                         </td>
-                        {/* Columna Obligatoria 2: Último Precio Vendido ($) + Fecha compacta */}
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap">
-                          <div className="font-black text-sky-300 text-xs">
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-slate-900 dark:text-sky-300 tabular-nums">
                             ${item.lastUnitPriceSoldUsd.toFixed(2)}{' '}
-                            <span className="text-slate-400 font-semibold text-[10px]">
-                              | {item.lastSaleFormattedDate}
+                            <span className="text-slate-400 font-normal text-[11px]">
+                              · {item.lastSaleFormattedDate}
                             </span>
                           </div>
-                          {item.stoppedBuyingLast60To90Days ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-black text-red-400 uppercase">
-                              <TrendingDown className="w-2.5 h-2.5" /> {item.daysWithoutPurchase}d sin compra
-                            </span>
-                          ) : (
-                            <span className="text-[9px] text-slate-400">
-                              por{' '}
-                              {item.unitLabel === 'Galones'
-                                ? 'Galón'
-                                : item.unitLabel === 'Unidades'
-                                ? 'Unidad'
-                                : item.unitLabel.endsWith('s')
-                                ? item.unitLabel.slice(0, -1)
-                                : item.unitLabel}
+                          {item.stoppedBuyingLast60To90Days && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-red-600 dark:text-red-400">
+                              <TrendingDown className="w-3 h-3" /> {item.daysWithoutPurchase}d sin compra
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 px-2 text-right font-black text-emerald-400 whitespace-nowrap">
+                        <td className="py-3 px-3 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap tabular-nums">
                           ${item.totalSalesUsd12M.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="py-2.5 px-2 text-right whitespace-nowrap">
-                          <div className="font-bold text-slate-200">{item.sharePercentage}%</div>
-                          <div className="w-12 h-1.5 bg-slate-800 rounded-full overflow-hidden ml-auto mt-0.5">
+                        <td className="py-3 px-3 text-right whitespace-nowrap tabular-nums">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                            {item.sharePercentage}%
+                          </div>
+                          <div className="w-14 h-1.5 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden ml-auto mt-1">
                             <div
-                              className="h-full bg-amber-400 rounded-full"
+                              className="h-full bg-amber-500 rounded-full"
                               style={{ width: `${Math.min(100, item.sharePercentage)}%` }}
                             />
                           </div>
                         </td>
-                        <td className="py-2.5 px-2">
+                        <td className="py-3 px-3">
                           <div
                             className="flex items-end gap-0.5 h-7 w-24"
                             title={`Unidades M1..M12: ${item.monthlyTrendUnits.join(', ')}`}
@@ -781,10 +1313,10 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                                   style={{ height: `${heightPct}%` }}
                                   className={`flex-1 rounded-t ${
                                     val === 0
-                                      ? 'bg-red-500/60'
+                                      ? 'bg-red-400/70'
                                       : isLast3
-                                      ? 'bg-emerald-400'
-                                      : 'bg-sky-400/75'
+                                      ? 'bg-emerald-500'
+                                      : 'bg-sky-400/80'
                                   }`}
                                 />
                               );
@@ -795,31 +1327,32 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                     );
                   })}
                 </tbody>
-                {/* Fila Inferior de Totales Generales */}
                 <tfoot>
-                  <tr className="bg-slate-950 border-t-2 border-amber-500/50 font-black text-xs text-white">
-                    <td colSpan={5} className="py-3 px-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-amber-400 uppercase">TOTALES GENERALES (12 MESES):</span>
-                        <span className="px-2 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-red-300 text-[10px]">
+                  <tr className="bg-slate-50 dark:bg-slate-800/80 border-t-2 border-slate-200 dark:border-slate-700 font-bold text-xs text-slate-900 dark:text-white">
+                    <td colSpan={5} className="py-3.5 px-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="uppercase text-slate-700 dark:text-amber-400">
+                          Totales 12 Meses
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-300 font-medium tabular-nums">
                           LATINA: ${rankedPurchases12M.totals.latinaSalesUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
-                        <span className="px-2 py-0.5 rounded bg-sky-600/20 border border-amber-400/40 text-amber-200 text-[10px]">
+                        <span className="text-slate-500 dark:text-slate-300 font-medium tabular-nums">
                           INDULESS: ${rankedPurchases12M.totals.indulessSalesUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
                     </td>
-                    <td className="py-3 px-2 text-right text-amber-300 whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right tabular-nums whitespace-nowrap">
                       {rankedPurchases12M.totals.totalQuantity.toLocaleString('en-US')} unid.
                     </td>
-                    <td className="py-3 px-2 text-right text-slate-400 text-[10px] whitespace-nowrap">
-                      Precio Unit. Facturado
+                    <td className="py-3.5 px-3 text-right text-slate-400 font-normal text-[11px]">
+                      Precio facturado
                     </td>
-                    <td className="py-3 px-2 text-right text-emerald-400 text-sm whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right text-emerald-700 dark:text-emerald-400 text-sm tabular-nums whitespace-nowrap">
                       ${rankedPurchases12M.totals.totalSalesUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-3 px-2 text-right text-slate-200">100%</td>
-                    <td className="py-3 px-2 text-right text-[11px] text-slate-400 whitespace-nowrap">
+                    <td className="py-3.5 px-3 text-right tabular-nums">100%</td>
+                    <td className="py-3.5 px-3 text-right text-slate-500 dark:text-slate-400 font-medium">
                       {rankedPurchases12M.items.length} SKUs
                     </td>
                   </tr>
@@ -827,425 +1360,388 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
               </table>
             </div>
           </div>
-        </section>
+        </div>
+      </ModalShell>
 
-        {/* =========================================================================
-            CUADRO 2: INTELIGENCIA COMERCIAL — POTENCIALIZACIÓN LATINA & INDULESS
-            A) PRODUCTOS QUE HA DEJADO DE COMPRAR (ALERTA DE INACTIVIDAD / FUGA)
-            B) PRODUCTOS DEL MISMO SUBGRUPO QUE SE LE PUEDEN VENDER (EXPANSIÓN DE SUBGRUPO)
-            ========================================================================= */}
-        <section className="2xl:col-span-5 bg-slate-900/95 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between gap-3 shadow-xl min-w-0">
-          <div className="flex flex-col gap-2.5">
-            {/* Encabezado */}
-            <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-slate-800">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Rocket className="w-4 h-4 text-amber-400 shrink-0" />
-                  <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
-                    🚀 Inteligencia Comercial — Potencialización Latina & Induless
-                  </h3>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  Motor por <strong className="text-amber-300">Subgrupo</strong>: detecta{' '}
-                  <strong className="text-red-300">A) Productos que ha Dejado de Comprar</strong> y{' '}
-                  <strong className="text-sky-300">B) Productos del Mismo Subgrupo para Venderle Hoy</strong>.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="px-2 py-1 rounded-lg bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-black">
-                  Riesgo Fuga: ${subgroupIntelligence.totalValueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
-                </span>
-                <span className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-black">
-                  Expansión Subgrupo: +${subgroupIntelligence.totalSubgroupExpansionMonthlyUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
-                </span>
-              </div>
+      {/* =========================================================================
+          MODAL INTERACTIVO CON PESTAÑAS: INTELIGENCIA COMERCIAL (CUADRO 2)
+          ========================================================================= */}
+      <ModalShell
+        isOpen={isIntelligenceModalOpen}
+        onClose={() => setIsIntelligenceModalOpen(false)}
+        title="Inteligencia Comercial — Potencialización Latina & Induless"
+        subtitle={activeClient.razonSocial}
+        icon={<Rocket className="w-5 h-5" />}
+        maxWidthClass="max-w-5xl"
+        testId="modal-commercial-intelligence"
+      >
+        <div className="space-y-4">
+          {/* Pestañas Limpias A y B + Filtros */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Secciones de Inteligencia Comercial"
+              className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={intelligenceTab === 'INACTIVOS_FUGA'}
+                data-testid="intel-tab-churn"
+                onClick={() => setIntelligenceTab('INACTIVOS_FUGA')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  intelligenceTab === 'INACTIVOS_FUGA'
+                    ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 font-bold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>A) Dejó de Comprar ({filteredInactiveProducts.length})</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={intelligenceTab === 'EXPANSION_SUBGRUPO'}
+                data-testid="intel-tab-expansion"
+                onClick={() => setIntelligenceTab('EXPANSION_SUBGRUPO')}
+                className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  intelligenceTab === 'EXPANSION_SUBGRUPO'
+                    ? 'bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-400 font-bold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>B) Oportunidades Mismo Subgrupo ({filteredSubgroupExpansions.length})</span>
+              </button>
             </div>
 
-            {/* Selector de Vista de Cuadro 2 + Filtros de Subgrupo y Marca */}
-            <div className="flex flex-col gap-2 bg-slate-950/90 border border-slate-800 rounded-lg p-2">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setActiveCuadro2Mode('AMBOS')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-black transition-colors cursor-pointer ${
-                      activeCuadro2Mode === 'AMBOS'
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'text-slate-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    Vista Completa (A + B)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCuadro2Mode('INACTIVOS_FUGA')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-black transition-colors cursor-pointer ${
-                      activeCuadro2Mode === 'INACTIVOS_FUGA'
-                        ? 'bg-red-500 text-white'
-                        : 'text-red-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    A) Dejó de Comprar ({filteredInactiveProducts.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveCuadro2Mode('EXPANSION_SUBGRUPO')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-black transition-colors cursor-pointer ${
-                      activeCuadro2Mode === 'EXPANSION_SUBGRUPO'
-                        ? 'bg-sky-500 text-slate-950'
-                        : 'text-sky-300 hover:bg-slate-800'
-                    }`}
-                  >
-                    B) Mismo Subgrupo ({filteredSubgroupExpansions.length} Subgrupos)
-                  </button>
-                </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                aria-label="Filtrar oportunidades por subgrupo"
+                value={opportunitySubgrupoFilter}
+                onChange={(e) =>
+                  setOpportunitySubgrupoFilter(e.target.value as 'TODOS' | ProductSubgroup)
+                }
+                className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer"
+              >
+                <option value="TODOS">Todos los Subgrupos</option>
+                {ALL_PRODUCT_SUBGROUPS.map((sg) => (
+                  <option key={sg} value={sg}>
+                    {sg}
+                  </option>
+                ))}
+              </select>
 
-                <div className="flex items-center gap-1">
-                  {(['TODOS', 'LATINA', 'INDULESS'] as const).map((b) => (
-                    <button
-                      key={b}
-                      type="button"
-                      onClick={() => setOpportunityBrandFilter(b)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-black cursor-pointer ${
-                        opportunityBrandFilter === b
-                          ? 'bg-slate-200 text-slate-950'
-                          : 'bg-slate-900 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {b}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Filtro por Subgrupo en Cuadro 2 */}
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-                <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-                  <Layers className="w-3.5 h-3.5 text-sky-400" />
-                  Filtrar Análisis por Subgrupo:
-                </span>
-                <select
-                  value={opportunitySubgrupoFilter}
-                  onChange={(e) =>
-                    setOpportunitySubgrupoFilter(e.target.value as 'TODOS' | ProductSubgroup)
-                  }
-                  className="bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs font-bold text-sky-300 focus:outline-none focus:border-sky-400 cursor-pointer"
-                >
-                  <option value="TODOS">Todos los Subgrupos Activos</option>
-                  {ALL_PRODUCT_SUBGROUPS.map((sg) => (
-                    <option key={sg} value={sg}>
-                      {sg}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
+                {(['TODOS', 'LATINA', 'INDULESS'] as const).map((b) => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setOpportunityBrandFilter(b)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                      opportunityBrandFilter === b
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {b}
+                  </button>
+                ))}
               </div>
             </div>
+          </div>
 
-            {/* Contenedor Scrollable de Secciones A y B */}
-            <div className="flex flex-col gap-3 max-h-[560px] overflow-y-auto pr-1">
-              {/* =====================================================================
-                  SECCIÓN A: PRODUCTOS QUE HA DEJADO DE COMPRAR (ALERTA DE INACTIVIDAD / FUGA)
-                  ===================================================================== */}
-              {(activeCuadro2Mode === 'AMBOS' || activeCuadro2Mode === 'INACTIVOS_FUGA') && (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between bg-red-950/40 border border-red-500/40 rounded-lg px-3 py-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                      <h4 className="text-xs font-black uppercase tracking-wider text-red-200">
-                        A) Productos que ha Dejado de Comprar (Alerta de Inactividad / Fuga)
-                      </h4>
-                    </div>
-                    <span className="text-[10px] font-black px-2 py-0.5 rounded bg-red-500/30 text-red-200">
-                      {filteredInactiveProducts.length} detectados (&gt;45/60/90 días)
-                    </span>
-                  </div>
-
-                  {filteredInactiveProducts.length === 0 ? (
-                    <div className="p-3 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400">
-                      No se registran productos con alerta de inactividad (&gt;45 días) en el filtro actual.
-                    </div>
-                  ) : (
-                    filteredInactiveProducts.map((item) => {
-                      const isCommitted = Boolean(item.committedInVisit);
-                      return (
-                        <div
-                          key={item.id}
-                          className="p-3 rounded-xl bg-red-950/20 border border-red-500/45 flex flex-col gap-2 shadow-md"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="px-2 py-0.5 rounded bg-red-500/30 border border-red-400/50 text-red-200 text-[10px] font-black uppercase">
-                                ⚠️ {item.daysWithoutPurchase} Días sin Comprar
-                              </span>
-                              {item.brand === 'LATINA' ? (
-                                <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">
-                                  LATINA
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded bg-sky-600 border border-amber-400 text-amber-200 text-[10px] font-black">
-                                  INDULESS
-                                </span>
-                              )}
-                              <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
-                                Subgrupo: {item.subgrupo}
-                              </span>
-                            </div>
-
-                            <div className="text-right">
-                              <span className="text-xs font-black text-red-400">
-                                Valor en Riesgo: ${item.valueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
-                              </span>
-                            </div>
-                          </div>
-
-                          <div>
-                            <div className="text-xs font-black text-white">
-                              {item.sku} — {item.productName}
-                            </div>
-                          </div>
-
-                          {/* Detalle exigido: Última Compra, Días sin Comprar, Último Precio Vendido ($), Promedio Mensual */}
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-950/80 border border-slate-800/90 rounded-lg p-2 text-[11px]">
-                            <div>
-                              <span className="text-[9px] text-slate-400 uppercase block font-bold">
-                                Última Compra
-                              </span>
-                              <strong className="text-white">{item.lastSaleFormattedDate}</strong>
-                            </div>
-                            <div>
-                              <span className="text-[9px] text-slate-400 uppercase block font-bold">
-                                Días Inactivo
-                              </span>
-                              <strong className="text-red-400">{item.daysWithoutPurchase} días</strong>
-                            </div>
-                            <div>
-                              <span className="text-[9px] text-slate-400 uppercase block font-bold">
-                                Último Precio Vendido
-                              </span>
-                              <strong className="text-sky-300">
-                                ${item.lastUnitPriceSoldUsd.toFixed(2)}
-                              </strong>
-                            </div>
-                            <div>
-                              <span className="text-[9px] text-slate-400 uppercase block font-bold">
-                                Promedio Habitual
-                              </span>
-                              <strong className="text-amber-300">
-                                {item.avgMonthlyQtySold} {item.unitLabel}/mes
-                              </strong>
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                            {isCommitted ? (
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Incluido en Gestión / Cotización ({item.committedAt})
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-slate-400">
-                                Reactivar con último precio referencial (${item.lastUnitPriceSoldUsd.toFixed(2)})
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleCommitInactiveProduct(item)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer ${
-                                isCommitted
-                                  ? 'bg-emerald-600/30 border border-emerald-500/50 text-emerald-200'
-                                  : 'bg-gradient-to-r from-red-500 to-amber-500 hover:from-red-400 hover:to-amber-400 text-slate-950 shadow'
-                              }`}
-                            >
-                              <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {isCommitted
-                                  ? '✓ En Gestión / Cotización'
-                                  : '➕ Incluir en Gestión / Cotización'}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
+          {/* PESTAÑA A: DEJÓ DE COMPRAR (ALERTA DE FUGA) */}
+          {intelligenceTab === 'INACTIVOS_FUGA' && (
+            <div className="space-y-3">
+              {filteredInactiveProducts.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No se detectan productos inactivos (&gt;45 días) en el filtro actual.
                 </div>
-              )}
-
-              {/* =====================================================================
-                  SECCIÓN B: PRODUCTOS DEL MISMO SUBGRUPO QUE SE LE PUEDEN VENDER (EXPANSIÓN DE SUBGRUPO)
-                  ===================================================================== */}
-              {(activeCuadro2Mode === 'AMBOS' || activeCuadro2Mode === 'EXPANSION_SUBGRUPO') && (
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center justify-between bg-sky-950/40 border border-sky-500/40 rounded-lg px-3 py-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <Layers className="w-4 h-4 text-sky-400 shrink-0" />
-                      <h4 className="text-xs font-black uppercase tracking-wider text-sky-200">
-                        B) Productos del Mismo Subgrupo que se le Pueden Vender (Expansión)
-                      </h4>
-                    </div>
-                    <span className="text-[10px] font-black px-2 py-0.5 rounded bg-sky-500/30 text-sky-200">
-                      {filteredSubgroupExpansions.length} Subgrupos
-                    </span>
-                  </div>
-
-                  {filteredSubgroupExpansions.map((group) => (
+              ) : (
+                filteredInactiveProducts.map((item) => {
+                  const isCommitted = Boolean(item.committedInVisit);
+                  return (
                     <div
-                      key={group.subgrupo}
-                      className="p-3 rounded-xl bg-slate-950/85 border border-sky-500/35 flex flex-col gap-2.5 shadow-md"
+                      key={item.id}
+                      className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4"
                     >
-                      {/* Cabecera del Subgrupo */}
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 pb-1.5 border-b border-slate-800">
-                        <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-black uppercase">
-                            SUBGRUPO
-                          </span>
-                          <span className="text-xs sm:text-sm font-black text-amber-300">
-                            {group.subgrupo}
-                          </span>
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-md bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 font-semibold border border-red-200 dark:border-red-500/30">
+                              {item.daysWithoutPurchase} días sin comprar
+                            </span>
+                            <span className="font-bold text-slate-600 dark:text-slate-300">
+                              {item.brand}
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-600">·</span>
+                            <span className="text-slate-600 dark:text-slate-300 font-medium">
+                              {item.subgrupo}
+                            </span>
+                          </div>
+                          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                            {item.productName}
+                          </h3>
+                          <div className="text-xs font-mono text-slate-400">{item.sku}</div>
                         </div>
-                        <span className="text-[10px] text-slate-400 font-semibold">
-                          Línea: {group.productLine}
+
+                        <div className="sm:text-right shrink-0">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Valor mensual en riesgo
+                          </div>
+                          <div className="text-lg font-extrabold text-red-600 dark:text-red-400 tabular-nums">
+                            ${item.valueAtRiskUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 text-xs">
+                        <div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                            Última Compra
+                          </span>
+                          <strong className="text-slate-900 dark:text-white">
+                            {item.lastSaleFormattedDate}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                            Días Inactivo
+                          </span>
+                          <strong className="text-red-600 dark:text-red-400 tabular-nums">
+                            {item.daysWithoutPurchase} días
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                            Último Precio Vendido
+                          </span>
+                          <strong className="text-slate-900 dark:text-sky-300 tabular-nums">
+                            ${item.lastUnitPriceSoldUsd.toFixed(2)}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                            Promedio Habitual
+                          </span>
+                          <strong className="text-slate-900 dark:text-amber-300 tabular-nums">
+                            {item.avgMonthlyQtySold} {item.unitLabel}/mes
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        {isCommitted ? (
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                            <CheckCircle2 className="w-4 h-4" />
+                            Incluido en Gestión / Cotización ({item.committedAt})
+                          </span>
+                        ) : (
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            Referencia de reactivación: ${item.lastUnitPriceSoldUsd.toFixed(2)} por unidad
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleCommitInactiveProduct(item)}
+                          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            isCommitted
+                              ? 'bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500 hover:bg-amber-600 text-slate-950 shadow-xs'
+                          }`}
+                        >
+                          <PlusCircle className="w-4 h-4 shrink-0" />
+                          <span>
+                            {isCommitted
+                              ? 'En Gestión / Cotización'
+                              : 'Incluir en Gestión / Cotización'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {/* PESTAÑA B: OPORTUNIDADES MISMO SUBGRUPO */}
+          {intelligenceTab === 'EXPANSION_SUBGRUPO' && (
+            <div className="space-y-4">
+              {filteredSubgroupExpansions.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No hay oportunidades de expansión adicionales en el filtro actual.
+                </div>
+              ) : (
+                filteredSubgroupExpansions.map((group) => (
+                  <div
+                    key={group.subgrupo}
+                    className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 text-xs font-bold">
+                          Subgrupo: {group.subgrupo}
+                        </span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                          {group.productLine}
                         </span>
                       </div>
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {group.suggestedSameSubgroupProducts.length} sugeridos hoy
+                      </span>
+                    </div>
 
-                      {/* 1. Lo que compra o dejó de comprar en este Subgrupo */}
-                      <div className="bg-slate-900/90 border border-slate-800 rounded-lg p-2 flex flex-col gap-1">
-                        <div className="text-[10px] font-black uppercase text-slate-400">
-                          1. Lo que compra o dejó de comprar en este Subgrupo:
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          {group.clientCurrentOrPastProducts.map((curr) => (
-                            <div
-                              key={curr.sku}
-                              className="flex flex-wrap items-center justify-between gap-1 text-[11px]"
-                            >
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="font-mono text-amber-300 font-bold">
-                                  {curr.sku}
-                                </span>
-                                <span className="text-slate-200 font-semibold truncate">
-                                  {curr.productName}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="text-sky-300 font-bold">
-                                  Últ. Precio: ${curr.lastUnitPriceSoldUsd.toFixed(2)} ({curr.lastSaleFormattedDate})
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
-                                    curr.status === 'DEJO_DE_COMPRAR'
-                                      ? 'bg-red-500/25 text-red-300 border border-red-500/40'
-                                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                  }`}
-                                >
-                                  {curr.status === 'DEJO_DE_COMPRAR' ? 'DEJÓ DE COMPRAR' : 'ACTIVO'}
-                                </span>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
+                    {/* Lo que compra actualmente en este Subgrupo */}
+                    <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 rounded-xl p-3 space-y-1.5">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Historial del cliente en este subgrupo:
                       </div>
-
-                      {/* 2. Productos sugeridos del MISMO Subgrupo para venderle hoy */}
-                      <div className="flex flex-col gap-2">
-                        <div className="text-[10px] font-black uppercase text-sky-300 flex items-center gap-1">
-                          <ArrowRight className="w-3.5 h-3.5 text-amber-400" />
-                          <span>
-                            2. Productos sugeridos del MISMO Subgrupo ({group.subgrupo}) para venderle hoy:
-                          </span>
-                        </div>
-
-                        {group.suggestedSameSubgroupProducts.map((sug) => {
-                          const isCommitted = Boolean(sug.committedInVisit);
-                          return (
-                            <div
-                              key={sug.id}
-                              className="p-2.5 rounded-lg bg-sky-950/25 border border-sky-500/40 flex flex-col gap-1.5"
+                      {group.clientCurrentOrPastProducts.map((curr) => (
+                        <div
+                          key={curr.sku}
+                          className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-slate-500 dark:text-amber-300">
+                              {curr.sku}
+                            </span>
+                            <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {curr.productName}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 text-[11px]">
+                            <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                              Últ. ${curr.lastUnitPriceSoldUsd.toFixed(2)} ({curr.lastSaleFormattedDate})
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-md font-semibold ${
+                                curr.status === 'DEJO_DE_COMPRAR'
+                                  ? 'bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300'
+                                  : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              }`}
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono text-xs font-black text-white">
+                              {curr.status === 'DEJO_DE_COMPRAR' ? 'Inactivo' : 'Activo'}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Sugeridos para venderle hoy */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {group.suggestedSameSubgroupProducts.map((sug) => {
+                        const isCommitted = Boolean(sug.committedInVisit);
+                        return (
+                          <div
+                            key={sug.id}
+                            className="p-4 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 flex flex-col justify-between gap-3"
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
                                     {sug.sku}
                                   </span>
-                                  {sug.brand === 'LATINA' ? (
-                                    <span className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-black">
-                                      LATINA
-                                    </span>
-                                  ) : (
-                                    <span className="px-2 py-0.5 rounded bg-sky-600 border border-amber-400 text-amber-200 text-[10px] font-black">
-                                      INDULESS
-                                    </span>
-                                  )}
-                                  <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                                    Margen Est.: {sug.estimatedMarginPercent}%
+                                  <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                    {sug.brand}
+                                  </span>
+                                  <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                    Margen {sug.estimatedMarginPercent}%
                                   </span>
                                 </div>
-                                <span className="text-xs font-black text-emerald-400">
-                                  Oportunidad: +${sug.estimatedMonthlyOpportunityUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
+                                <span className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                  +${sug.estimatedMonthlyOpportunityUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}/mes
                                 </span>
                               </div>
-
-                              <div className="text-xs font-bold text-white">
+                              <div className="text-sm font-bold text-slate-900 dark:text-white">
                                 {sug.productName}
                               </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 bg-slate-950/70 px-2.5 py-1.5 rounded border border-slate-800">
+                              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                                 <span>
-                                  Precio Lista/Ref.:{' '}
-                                  <strong className="text-sky-300">
+                                  Precio ref.:{' '}
+                                  <strong className="text-slate-800 dark:text-slate-100">
                                     ${sug.referenceListPriceUsd.toFixed(2)}
-                                  </strong>{' '}
-                                  por {sug.unitLabel.slice(0, -1) || 'unid.'}
+                                  </strong>
                                 </span>
+                                <span>·</span>
                                 <span>
-                                  Meta Sugerida:{' '}
-                                  <strong className="text-amber-300">
+                                  Meta:{' '}
+                                  <strong className="text-slate-800 dark:text-slate-100">
                                     {sug.suggestedGoalQty} {sug.unitLabel}/mes
                                   </strong>
                                 </span>
                               </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                {isCommitted ? (
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Incluido en Gestión / Cotización ({sug.committedAt})
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-slate-400">
-                                    Mismo Subgrupo: <strong className="text-amber-300">{sug.subgrupo}</strong>
-                                  </span>
-                                )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleCommitSubgroupSuggested(sug)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer ${
-                                    isCommitted
-                                      ? 'bg-emerald-600/30 border border-emerald-500/50 text-emerald-200'
-                                      : 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-md'
-                                  }`}
-                                >
-                                  <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-                                  <span>
-                                    {isCommitted
-                                      ? '✓ Incluido en Gestión / Cotización'
-                                      : '➕ Incluir en Gestión / Cotización'}
-                                  </span>
-                                </button>
-                              </div>
                             </div>
-                          );
-                        })}
-                      </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                              {isCommitted ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Cotizado ({sug.committedAt})
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">
+                                  Listo para presentar al cliente
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleCommitSubgroupSuggested(sug)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                  isCommitted
+                                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                                    : 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                                }`}
+                              >
+                                <PlusCircle className="w-3.5 h-3.5" />
+                                <span>{isCommitted ? 'En Gestión' : 'Cotizar'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
+                  </div>
+                ))
               )}
             </div>
-          </div>
-        </section>
-      </div>
+          )}
+        </div>
+      </ModalShell>
+
+      {/* =========================================================================
+          MODAL RÁPIDO: FACTURAS POR VENCER Y SEGUIMIENTO DE COBROS DEL CLIENTE
+          ========================================================================= */}
+      <ModalShell
+        isOpen={isInvoicesModalOpen}
+        onClose={() => setIsInvoicesModalOpen(false)}
+        title="Facturas por Vencer y Seguimiento de Cobros"
+        subtitle={`Consulta rápida sobre ${activeClient.razonSocial}`}
+        icon={<CreditCard className="w-5 h-5" />}
+        maxWidthClass="max-w-7xl"
+        testId="modal-client-invoices"
+      >
+        <ReceivablesCollectionsView
+          embeddedInModal
+          invoices={scopedClientInvoices}
+          clients={clients}
+          scopeLabel={activeClient.razonSocial}
+          currentUserName={currentUserName}
+          currentUserRole={currentUserRole}
+          onRegisterInvoiceFollowUp={
+            onRegisterInvoiceFollowUp ||
+            (() => {
+              // Fallback no-op when handler not provided
+            })
+          }
+          onUpdateClientPhone={onUpdateClientPhone}
+        />
+      </ModalShell>
     </div>
   );
 };

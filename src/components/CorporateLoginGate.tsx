@@ -350,11 +350,12 @@ export const CorporateLoginGate: React.FC = () => {
 
             <button
               type="button"
+              data-testid="login-install-android-btn"
               onClick={() => setIsApkModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg bg-slate-900/70 hover:bg-slate-800/90 text-slate-300 hover:text-white border border-white/10 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              title="Descargar instalador móvil Android (.APK) o instalar PWA"
+              title="Instalar GEO LATINA en Android (PWA o APK oficial)"
             >
-              <span>📲 Descargar APK</span>
+              <span>📲 Instalar App Android</span>
             </button>
           </div>
         </footer>

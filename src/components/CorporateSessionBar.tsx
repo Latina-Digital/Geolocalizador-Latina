@@ -149,16 +149,16 @@ export const CorporateSessionBar: React.FC = () => {
               </span>
             </div>
 
-            {/* Botón Directo en la Barra Superior Principal: "📲 Descargar App (.APK)" */}
+            {/* Botón Directo en la Barra Superior Principal: "Instalar App Android" */}
             <button
               type="button"
               onClick={() => setIsApkModalOpen(true)}
               className="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-400/50 text-[11px] font-black flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Descargar instalador Android (.APK) o instalar WebApp en Pantalla de Inicio (PWA)"
+              title="Instalar GEO LATINA en Android (Instalación Directa PWA o APK oficial)"
             >
               <Smartphone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span className="hidden sm:inline">📲 Descargar App (.APK)</span>
-              <span className="sm:hidden">📲 .APK</span>
+              <span className="hidden sm:inline">Instalar App Android</span>
+              <span className="sm:hidden">Instalar</span>
             </button>
 
             {/* 1. Campana de Alertas GPS (Visible siempre tanto en Móvil como en Escritorio para Supervisor+) */}
@@ -295,7 +295,7 @@ export const CorporateSessionBar: React.FC = () => {
               >
                 <span className="flex items-center gap-2">
                   <Smartphone className="w-4 h-4 text-emerald-400" />
-                  <span>📲 Descargar App Android (.APK) / PWA</span>
+                  <span>Instalar App Android</span>
                 </span>
                 <span className="text-[10px] text-emerald-300">{config.apkVersion || 'v2.4.0'} →</span>
               </button>

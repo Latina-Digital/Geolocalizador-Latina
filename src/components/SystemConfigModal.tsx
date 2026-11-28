@@ -18,11 +18,14 @@ import {
   GOOGLE_MAPS_DEFAULT_LIBRARIES,
   buildGoogleMapsScriptUrl,
   saveGoogleMapsApiKeyToSysConfig,
-  loadGoogleMapsScriptDynamically,
   canUserAccessTicConfig,
   downloadAndroidCapacitorPackage,
   buildAndroidCapacitorConfigBundle,
 } from '../services/latinaApiEngine';
+import {
+  GmpPlatformHealthSummary,
+  runGoogleMapsPlatformHealthCheck,
+} from '../utils/googleMapsRouting';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import {
   Settings,
@@ -52,8 +55,10 @@ type ConfigTabId = 'interconexion' | 'seguridad' | 'mapeo' | 'diagnostico' | 'ap
 export const SystemConfigModal: React.FC = () => {
   const {
     user,
+    isSuperAdminXbriones,
     config,
     isSysConfigOpen,
+    sysConfigInitialTab,
     closeSysConfigModal,
     updateSysConfig,
     resetSysConfigToDefaults,
@@ -61,7 +66,7 @@ export const SystemConfigModal: React.FC = () => {
     lastPingResult,
   } = useGeoLatinaSystem();
 
-  const [activeTab, setActiveTab] = useState<ConfigTabId>('interconexion');
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(sysConfigInitialTab || 'interconexion');
   const [draft, setDraft] = useState<LatinaSysConfig>(config);
   const [showApiKey, setShowApiKey] = useState(false);
   const [showGoogleMapsKey, setShowGoogleMapsKey] = useState(true);
@@ -81,6 +86,28 @@ export const SystemConfigModal: React.FC = () => {
   // Diagnostic ping state
   const [isPinging, setIsPinging] = useState(false);
   const [pingResult, setPingResult] = useState<PingDiagnosticResult | null>(lastPingResult);
+
+  // Google Maps Platform 4-API Health Diagnostic state
+  const [isCheckingGmpApis, setIsCheckingGmpApis] = useState(false);
+  const [gmpHealth, setGmpHealth] = useState<GmpPlatformHealthSummary | null>(null);
+
+  const handleCheckGmpApis = async (overrideKey?: string) => {
+    setIsCheckingGmpApis(true);
+    try {
+      const summary = await runGoogleMapsPlatformHealthCheck(
+        overrideKey !== undefined ? overrideKey : draft.googleMapsApiKey
+      );
+      setGmpHealth(summary);
+      setGmapsScriptStatus((prev) => ({
+        ...prev,
+        loading: false,
+        loaded: summary.mapsJs.ok,
+        error: summary.mapsJs.ok ? undefined : summary.mapsJs.message,
+      }));
+    } finally {
+      setIsCheckingGmpApis(false);
+    }
+  };
 
   // JSON Mapping live preview tester state
   const [sampleJsonInput, setSampleJsonInput] = useState<string>(() =>
@@ -106,8 +133,11 @@ export const SystemConfigModal: React.FC = () => {
   // y cargar dinámicamente el script de Google Maps usando 'https://maps.googleapis.com/maps/api/js?key=' + apiKey con las librerías 'geometry,places,marker'
   const storeKeyAndLoadGoogleMapsScript = async (rawApiKey: string) => {
     const apiKey = (rawApiKey || '').trim();
+    const cleanOfficialApkUrl = (draft.officialApkUrl || '').trim();
     const updatedConfig: LatinaSysConfig = {
       ...draft,
+      officialApkUrl: cleanOfficialApkUrl,
+      apkDownloadUrl: cleanOfficialApkUrl,
       googleMapsApiKey: apiKey,
       lastUpdated: new Date().toISOString(),
     };
@@ -118,6 +148,8 @@ export const SystemConfigModal: React.FC = () => {
       const payloadToStore = {
         ...existingParsed,
         ...updatedConfig,
+        officialApkUrl: cleanOfficialApkUrl,
+        apkDownloadUrl: cleanOfficialApkUrl,
         googleMapsApiKey: apiKey,
       };
       localStorage.setItem('geolatina_sys_config', JSON.stringify(payloadToStore));
@@ -130,7 +162,7 @@ export const SystemConfigModal: React.FC = () => {
     updateSysConfig(updatedConfig);
 
     const scriptSrc =
-      'https://maps.googleapis.com/maps/api/js?key=' + apiKey + '&libraries=geometry,places,marker';
+      'https://maps.googleapis.com/maps/api/js?key=' + apiKey + '&libraries=geometry,places,marker,routes';
 
     if (!apiKey) {
       setGmapsScriptStatus({
@@ -142,91 +174,40 @@ export const SystemConfigModal: React.FC = () => {
       return { loaded: false, scriptUrl: scriptSrc };
     }
 
-    setGmapsScriptStatus({
-      loading: true,
-      loaded: false,
-      scriptUrl: scriptSrc,
-    });
-
-    if (typeof document !== 'undefined') {
-      const existingEl = document.querySelector(
-        'script[src*="maps.googleapis.com/maps/api/js"]'
-      ) as HTMLScriptElement | null;
-
-      if (!existingEl) {
-        const script = document.createElement('script');
-        script.id = 'geolatina-google-maps-sdk';
-        script.type = 'text/javascript';
-        script.src =
-          'https://maps.googleapis.com/maps/api/js?key=' +
-          apiKey +
-          '&libraries=geometry,places,marker';
-        script.async = true;
-        script.defer = true;
-        document.head.appendChild(script);
-      }
-    }
-
-    const result = await loadGoogleMapsScriptDynamically(apiKey, 'geometry,places,marker');
+    const isLoaded = typeof window !== 'undefined' && Boolean((window as any).google?.maps);
     setGmapsScriptStatus({
       loading: false,
-      loaded: result.loaded,
-      scriptUrl: result.scriptUrl,
-      error: result.error,
+      loaded: isLoaded,
+      scriptUrl: scriptSrc,
     });
-    return result;
-  };
-
-  // Al iniciar o cuando cambia googleMapsApiKey en geolatina_sys_config, cargar dinámicamente el script de Google Maps
-  useEffect(() => {
-    let savedKey = (config.googleMapsApiKey || '').trim();
-    try {
-      const raw = localStorage.getItem('geolatina_sys_config');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed?.googleMapsApiKey) {
-          savedKey = String(parsed.googleMapsApiKey).trim();
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    if (!savedKey) return;
-    let active = true;
-    const apiKey = savedKey;
-    const scriptUrl =
-      'https://maps.googleapis.com/maps/api/js?key=' + apiKey + '&libraries=geometry,places,marker';
-
-    setGmapsScriptStatus((prev) => ({
-      ...prev,
-      loading: true,
-      scriptUrl,
-    }));
-
-    loadGoogleMapsScriptDynamically(apiKey, 'geometry,places,marker').then((res) => {
-      if (!active) return;
-      setGmapsScriptStatus({
-        loading: false,
-        loaded: res.loaded,
-        scriptUrl: res.scriptUrl,
-        error: res.error,
-      });
-    });
-    return () => {
-      active = false;
+    handleCheckGmpApis(apiKey);
+    return {
+      loaded: isLoaded,
+      scriptUrl: scriptSrc,
+      error: isLoaded ? undefined : 'Verificando carga de Maps JavaScript API...',
     };
-  }, [config.googleMapsApiKey]);
+  };
 
   useEffect(() => {
     if (isSysConfigOpen) {
       setDraft(config);
       setPingResult(lastPingResult);
       setSaveBanner(null);
+      setActiveTab(sysConfigInitialTab || 'interconexion');
+      // Ejecutar diagnóstico de las 4 APIs de Google Maps Platform al abrir el modal
+      runGoogleMapsPlatformHealthCheck(config.googleMapsApiKey).then((summary) => {
+        setGmpHealth(summary);
+        setGmapsScriptStatus((prev) => ({
+          ...prev,
+          loading: false,
+          loaded: summary.mapsJs.ok,
+          error: summary.mapsJs.ok ? undefined : summary.mapsJs.message,
+        }));
+      });
     }
-  }, [isSysConfigOpen, config, lastPingResult]);
+  }, [isSysConfigOpen, config, lastPingResult, sysConfigInitialTab]);
 
-  if (!isSysConfigOpen || !canUserAccessTicConfig(user)) return null;
+  if (!isSysConfigOpen) return null;
 
   const handleSaveAndLoadGoogleMapsScript = async (customKey?: string) => {
     const cleanKey = (customKey !== undefined ? customKey : draft.googleMapsApiKey || '').trim();
@@ -427,6 +408,7 @@ export const SystemConfigModal: React.FC = () => {
 
           <button
             type="button"
+            data-testid="sysconfig-tab-apk"
             onClick={() => setActiveTab('apk_movil')}
             className={`px-3 py-3 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
               activeTab === 'apk_movil'
@@ -435,7 +417,7 @@ export const SystemConfigModal: React.FC = () => {
             }`}
           >
             <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span>📱 Distribución APK Móvil</span>
+            <span>App Android (PWA / APK)</span>
           </button>
         </div>
 
@@ -655,6 +637,99 @@ export const SystemConfigModal: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Sección WhatsApp Business / Cloud API para Envío Automático de Recibos PDF */}
+                <div className="pt-3 border-t border-slate-700/80 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-[#25D366] uppercase tracking-wider">
+                        WhatsApp Business / Cloud API — Envío Automático de Recibos PDF
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Cuando esté habilitado, `enviarPorWhatsAppCloudAPI` enviará el PDF adjunto directo sin abrir WhatsApp Web.
+                      </p>
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-200 font-semibold cursor-pointer">
+                      <input
+                        id="cfg-whatsapp-cloud-enabled"
+                        data-testid="cfg-whatsapp-cloud-enabled"
+                        type="checkbox"
+                        checked={Boolean(draft.whatsappCloudApiEnabled)}
+                        onChange={(e) =>
+                          setDraft({ ...draft, whatsappCloudApiEnabled: e.target.checked })
+                        }
+                        className="w-4 h-4 rounded accent-[#25D366]"
+                      />
+                      <span>Activar envío automático vía API</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div>
+                      <label
+                        htmlFor="cfg-whatsapp-provider"
+                        className="block text-xs font-semibold text-slate-200 mb-1.5"
+                      >
+                        Proveedor / Pasarela
+                      </label>
+                      <select
+                        id="cfg-whatsapp-provider"
+                        value={draft.whatsappCloudApiProvider || 'LATINA_WEB_API'}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            whatsappCloudApiProvider: e.target.value as
+                              | 'LATINA_WEB_API'
+                              | 'META_CLOUD_API',
+                          })
+                        }
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white focus:outline-none focus:border-[#25D366]"
+                      >
+                        <option value="LATINA_WEB_API">Proxy IIS LatinaWebApi (Recomendado)</option>
+                        <option value="META_CLOUD_API">Meta WhatsApp Business Cloud API</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="cfg-whatsapp-endpoint"
+                        className="block text-xs font-semibold text-slate-200 mb-1.5"
+                      >
+                        Endpoint de Envío de Recibo PDF
+                      </label>
+                      <input
+                        id="cfg-whatsapp-endpoint"
+                        data-testid="cfg-whatsapp-endpoint"
+                        type="text"
+                        value={draft.whatsappCloudApiEndpoint || '/api/WhatsApp/EnviarReciboPdf'}
+                        onChange={(e) =>
+                          setDraft({ ...draft, whatsappCloudApiEndpoint: e.target.value })
+                        }
+                        placeholder="/api/WhatsApp/EnviarReciboPdf"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#25D366]"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="cfg-whatsapp-phone-id"
+                        className="block text-xs font-semibold text-slate-200 mb-1.5"
+                      >
+                        Phone Number ID / Remitente (opcional)
+                      </label>
+                      <input
+                        id="cfg-whatsapp-phone-id"
+                        type="text"
+                        value={draft.whatsappCloudApiPhoneNumberId || ''}
+                        onChange={(e) =>
+                          setDraft({ ...draft, whatsappCloudApiPhoneNumberId: e.target.value })
+                        }
+                        placeholder="Ej: 109482716253411"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-[#25D366]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                   <div>
                     <label htmlFor="cfg-http-method" className="block text-xs font-semibold text-slate-200 mb-1.5">
@@ -757,9 +832,96 @@ export const SystemConfigModal: React.FC = () => {
 
                   <p className="text-[11px] text-slate-400">
                     Almacena <code className="text-amber-300">googleMapsApiKey</code> en{' '}
-                    <code className="text-amber-300">geolatina_sys_config</code> y carga dinámicamente el SDK oficial con las librerías{' '}
-                    <code className="text-emerald-300">geometry,places,marker</code>.
+                    <code className="text-amber-300">geolatina_sys_config</code> y sincroniza{' '}
+                    <code className="text-emerald-300">GOOGLE_MAPS_PLATFORM_KEY</code> (región EC, idioma es).
                   </p>
+
+                  {/* Indicador de Estado en Vivo de las 4 APIs de Google Maps Platform */}
+                  <div
+                    data-testid="gmp-api-health-widget"
+                    className="mt-3 pt-3 border-t border-slate-800 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h5 className="text-xs font-bold text-white">
+                          Diagnóstico de APIs — GOOGLE_MAPS_PLATFORM_KEY
+                        </h5>
+                        <p className="text-[11px] text-slate-400">
+                          Verifica en tiempo real si cada servicio responde para trazado vial exacto en Ecuador.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCheckGmpApis()}
+                        disabled={isCheckingGmpApis}
+                        data-testid="btn-check-gmp-apis"
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-600 text-amber-300 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isCheckingGmpApis ? 'animate-spin' : ''}`} />
+                        <span>{isCheckingGmpApis ? 'Verificando APIs...' : 'Verificar 4 APIs'}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          { key: 'mapsJs', label: 'Maps JavaScript API', data: gmpHealth?.mapsJs },
+                          { key: 'routes', label: 'Directions / Routes API', data: gmpHealth?.routes },
+                          { key: 'roads', label: 'Roads API (Snap to Roads)', data: gmpHealth?.roads },
+                          { key: 'geocoding', label: 'Geocoding API', data: gmpHealth?.geocoding },
+                        ] as const
+                      ).map((item) => {
+                        const isOk = Boolean(item.data?.ok);
+                        const hasResult = Boolean(item.data);
+                        return (
+                          <div
+                            key={item.key}
+                            data-testid={`gmp-status-${item.key}`}
+                            className={`rounded-lg border px-3 py-2 text-[11px] space-y-1 ${
+                              !hasResult
+                                ? 'bg-slate-950/70 border-slate-800 text-slate-300'
+                                : isOk
+                                ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-100'
+                                : 'bg-red-950/50 border-red-500/60 text-red-100'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 font-bold">
+                                <span
+                                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                    !hasResult
+                                      ? 'bg-slate-500'
+                                      : isOk
+                                      ? 'bg-emerald-400'
+                                      : 'bg-red-500'
+                                  }`}
+                                />
+                                <span>{item.label}</span>
+                              </div>
+                              <span
+                                className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  !hasResult
+                                    ? 'bg-slate-800 text-slate-400'
+                                    : isOk
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-red-500/25 text-red-300'
+                                }`}
+                              >
+                                {!hasResult
+                                  ? 'PENDIENTE'
+                                  : isOk
+                                  ? `ACTIVA · ${item.data?.latencyMs ?? 0}ms`
+                                  : item.data?.code || 'ERROR'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-300/90 leading-snug line-clamp-2">
+                              {item.data?.message || 'Haga clic en "Verificar 4 APIs" para comprobar estado.'}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1237,6 +1399,92 @@ export const SystemConfigModal: React.FC = () => {
                 )}
               </div>
 
+              {/* Diagnóstico de APIs Google Maps Platform (GOOGLE_MAPS_PLATFORM_KEY) */}
+              <div
+                data-testid="gmp-api-health-tab-panel"
+                className="bg-[#0F172A] border border-slate-800 rounded-xl p-5 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-emerald-400" />
+                      <span>Estado de APIs Google Maps Platform (GOOGLE_MAPS_PLATFORM_KEY)</span>
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Confirma en verde o rojo si Maps JavaScript, Directions/Routes, Roads (Snap to Roads) y Geocoding API responden correctamente en Ecuador.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCheckGmpApis()}
+                    disabled={isCheckingGmpApis}
+                    className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs rounded-lg shadow transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isCheckingGmpApis ? 'animate-spin' : ''}`} />
+                    <span>{isCheckingGmpApis ? 'Verificando 4 APIs...' : 'Verificar APIs Google Maps'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {(
+                    [
+                      { key: 'mapsJs', label: '1. Maps JavaScript API', data: gmpHealth?.mapsJs },
+                      { key: 'routes', label: '2. Directions / Routes API', data: gmpHealth?.routes },
+                      { key: 'roads', label: '3. Roads API (Snap to Roads)', data: gmpHealth?.roads },
+                      { key: 'geocoding', label: '4. Geocoding API', data: gmpHealth?.geocoding },
+                    ] as const
+                  ).map((item) => {
+                    const isOk = Boolean(item.data?.ok);
+                    const hasResult = Boolean(item.data);
+                    return (
+                      <div
+                        key={item.key}
+                        className={`rounded-xl border p-3.5 space-y-1.5 ${
+                          !hasResult
+                            ? 'bg-slate-950/70 border-slate-800 text-slate-300'
+                            : isOk
+                            ? 'bg-emerald-950/40 border-emerald-500/60 text-emerald-100'
+                            : 'bg-red-950/50 border-red-500/60 text-red-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold flex items-center gap-2">
+                            <span
+                              className={`w-2.5 h-2.5 rounded-full ${
+                                !hasResult
+                                  ? 'bg-slate-500'
+                                  : isOk
+                                  ? 'bg-emerald-400'
+                                  : 'bg-red-500'
+                              }`}
+                            />
+                            <span>{item.label}</span>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold ${
+                              !hasResult
+                                ? 'bg-slate-800 text-slate-400'
+                                : isOk
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-red-500/25 text-red-300'
+                            }`}
+                          >
+                            {!hasResult
+                              ? 'SIN VERIFICAR'
+                              : isOk
+                              ? `OK (${item.data?.latencyMs ?? 0} ms)`
+                              : `FALLO: ${item.data?.code || 'ERROR'}`}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-snug">
+                          {item.data?.message || 'Presione "Verificar APIs Google Maps" para ejecutar prueba en vivo.'}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Exportar / Importar / Restaurar */}
               <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-5 space-y-3">
                 <h4 className="text-xs font-bold text-slate-200">
@@ -1292,10 +1540,10 @@ export const SystemConfigModal: React.FC = () => {
                 <div>
                   <h3 className="text-sm font-bold text-white flex items-center gap-2">
                     <Smartphone className="w-4 h-4 text-emerald-400" />
-                    <span>📱 Distribución APK Móvil y Empaquetado Android (WebView / Capacitor)</span>
+                    <span>Distribución App Móvil Android (PWA Instalable y APK Corporativo Firmado)</span>
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Configure la URL de descarga del instalador `.APK` alojado en IIS o almacenamiento corporativo, controle versiones y exporte la plantilla nativa para Android Studio.
+                    Configure la variable <code className="text-emerald-300">officialApkUrl</code> cuando el archivo <code className="text-slate-200">.apk</code> firmado esté publicado en su servidor corporativo. Si queda vacía, el sistema recomendará la Instalación Directa PWA.
                   </p>
                 </div>
                 <span className="px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-black">
@@ -1305,52 +1553,79 @@ export const SystemConfigModal: React.FC = () => {
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
                 <div className="md:col-span-8">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label htmlFor="cfg-apk-url" className="text-xs font-semibold text-slate-200">
-                      URL de Descarga del archivo `.APK` (Servidor IIS o Almacenamiento Corporativo)
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label htmlFor="cfg-official-apk-url" className="text-xs font-semibold text-slate-200">
+                      URL del .APK Corporativo Firmado (<code className="text-emerald-300">officialApkUrl</code>)
                     </label>
-                    <div className="flex items-center gap-2 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraft({
-                            ...draft,
-                            apkDownloadUrl: '/descargas/GEOLATINA_IndustrialLatina.apk',
-                          })
-                        }
-                        className="text-emerald-400 hover:underline cursor-pointer"
+                    {isSuperAdminXbriones ? (
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold ${
+                            (draft.officialApkUrl || '').trim()
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {(draft.officialApkUrl || '').trim()
+                            ? 'APK configurado'
+                            : 'Vacío (Solo PWA)'}
+                        </span>
+                        {(draft.officialApkUrl || '').trim() && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                officialApkUrl: '',
+                                apkDownloadUrl: '',
+                              })
+                            }
+                            className="text-amber-400 hover:underline cursor-pointer"
+                          >
+                            Limpiar URL
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <span
+                        data-testid="official-apk-readonly-badge"
+                        className="inline-flex items-center gap-1 text-[11px] text-amber-300 font-semibold"
                       >
-                        APK Local Integrado
-                      </button>
-                      <span className="text-slate-600">·</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDraft({
-                            ...draft,
-                            apkDownloadUrl:
-                              'https://servidor-iis.industriallatina.com/LatinaWebApi/descargas/geolatina.apk',
-                          })
-                        }
-                        className="text-amber-400 hover:underline cursor-pointer"
-                      >
-                        Servidor IIS LatinaWebApi
-                      </button>
-                    </div>
+                        <Lock className="w-3 h-3" />
+                        <span>Solo editable por Super Administrador (XBRIONES)</span>
+                      </span>
+                    )}
                   </div>
                   <input
-                    id="cfg-apk-url"
-                    type="text"
-                    value={draft.apkDownloadUrl || '/descargas/GEOLATINA_IndustrialLatina.apk'}
-                    onChange={(e) => setDraft({ ...draft, apkDownloadUrl: e.target.value })}
-                    placeholder="https://servidor-iis.industriallatina.com/LatinaWebApi/descargas/geolatina.apk"
-                    className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                    id="cfg-official-apk-url"
+                    data-testid="cfg-official-apk-url"
+                    type="url"
+                    value={draft.officialApkUrl || ''}
+                    readOnly={!isSuperAdminXbriones}
+                    disabled={!isSuperAdminXbriones}
+                    onChange={(e) => {
+                      if (!isSuperAdminXbriones) return;
+                      setDraft({
+                        ...draft,
+                        officialApkUrl: e.target.value,
+                        apkDownloadUrl: e.target.value,
+                      });
+                    }}
+                    placeholder="https://tu-servidor/descargas/GEOLATINA_v1.apk"
+                    className={`w-full bg-[#0F172A] border rounded-lg px-3.5 py-2 text-xs font-mono focus:outline-none ${
+                      isSuperAdminXbriones
+                        ? 'border-slate-700 text-white focus:border-emerald-500'
+                        : 'border-slate-800 text-slate-400 cursor-not-allowed opacity-75'
+                    }`}
                   />
+                  <p className="text-[11px] text-slate-400 mt-1.5">
+                    Déjelo vacío si aún no ha publicado un archivo <code className="text-slate-300">.apk</code> firmado en su servidor IIS/HTTPS. La app nunca generará un .apk falso en el navegador.
+                  </p>
                 </div>
 
                 <div className="md:col-span-4">
                   <label htmlFor="cfg-apk-version" className="block text-xs font-semibold text-slate-200 mb-1.5">
-                    Versión Actual del APK (`apkVersion`)
+                    Versión Actual de la App (<code className="text-emerald-300">apkVersion</code>)
                   </label>
                   <input
                     id="cfg-apk-version"
