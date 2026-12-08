@@ -317,7 +317,10 @@ export function buildCollectionReceiptPayloadFromVisit(params: {
     clientCode: (clientRucOverride || visit.clientRuc || '').trim() || undefined,
     clientAddress: visit.reverseGeocodedAddress || visit.address,
     executiveName: executiveName || 'Ejecutivo Comercial Industrial Latina',
-    managementStatus: 'PAGO_RECIBIDO',
+    managementStatus:
+      mapPaymentMethodToCollectionMethod(cobranza.metodoPago) === 'TRANSFERENCIA'
+        ? 'Pago Total / Transferencia'
+        : 'Cobro Total / Cancelado',
     invoiceNumber: referenceDoc,
     originalAmountUsd: paidAmount,
     previousAppliedCreditsUsd: 0,

@@ -76,9 +76,15 @@ import {
 import { VisitDetailAndStreetViewModal } from './VisitDetailAndStreetViewModal';
 import { MapLiveTelemetrySnapshot } from './LiveVitalControlHudPanel';
 import {
+  SmartAutoCenterPlan,
+  collectActiveExecutiveRoutePoints,
+  computeSmartAutoCenterPlan,
+  shouldPauseSmartAutoCenterOnUserGesture,
+} from '../services/smartMapAutoCenterEngine';
+import {
   Maximize2,
   Minimize2,
-  Crosshair,
+  Focus,
   Layers,
   Eye,
   Plus,
@@ -123,6 +129,8 @@ const GoogleMapsCanvasEffects: React.FC<{
   liveTrajectoryNodes: LiveTrajectoryNode[];
   activeLivePosition: LatLngPoint;
   isAutoFollowEnabled: boolean;
+  isSmartAutoCenterEnabled: boolean;
+  smartRoutePlan: SmartAutoCenterPlan;
   playbackPosition: LatLngPoint | null;
   showTrafficLayer: boolean;
   showGeofence: boolean;
@@ -131,6 +139,7 @@ const GoogleMapsCanvasEffects: React.FC<{
   drawingPoints: LatLngPoint[];
   fitBoundsTrigger: number;
   isFullscreen: boolean;
+  onUserManualMapInteraction: () => void;
   onRoadStatsComputed: (stats: {
     roadDistanceKm: number;
     roadDurationMinutes: number;
@@ -145,6 +154,8 @@ const GoogleMapsCanvasEffects: React.FC<{
   liveTrajectoryNodes,
   activeLivePosition,
   isAutoFollowEnabled,
+  isSmartAutoCenterEnabled,
+  smartRoutePlan,
   playbackPosition,
   showTrafficLayer,
   showGeofence,
@@ -153,6 +164,7 @@ const GoogleMapsCanvasEffects: React.FC<{
   drawingPoints,
   fitBoundsTrigger,
   isFullscreen,
+  onUserManualMapInteraction,
   onRoadStatsComputed,
   onTrajectoryHoverOrClick,
 }) => {
@@ -165,6 +177,9 @@ const GoogleMapsCanvasEffects: React.FC<{
   const anomalyPolylinesRef = useRef<google.maps.Polyline[]>([]);
   const geofenceShapesRef = useRef<Array<google.maps.Polygon | google.maps.Circle>>([]);
   const drawingShapesRef = useRef<Array<google.maps.Polyline | google.maps.Polygon>>([]);
+  const lastProgrammaticMoveAtRef = useRef<number>(0);
+  const lastAppliedAutoSignatureRef = useRef<string>('');
+  const lastProcessedTriggerRef = useRef<number>(0);
   const lastLiveSnapMetaRef = useRef<{ epochMs: number; lastCount: number; distanceAccum: number }>({
     epochMs: 0,
     lastCount: 0,
@@ -196,48 +211,102 @@ const GoogleMapsCanvasEffects: React.FC<{
   useEffect(() => {
     if (!map) return;
     if (playbackPosition) {
+      lastProgrammaticMoveAtRef.current = Date.now();
       map.panTo(playbackPosition);
       return;
     }
     if (isAutoFollowEnabled) {
+      lastProgrammaticMoveAtRef.current = Date.now();
       map.panTo(activeLivePosition);
     }
   }, [map, isAutoFollowEnabled, activeLivePosition, playbackPosition]);
 
-  // 3. Detección de Rotación de Pantalla y ResizeObserver con re-encuadre (fitBounds)
+  // 3. Motor de Auto-Centrado Inteligente: aplica LatLngBounds con padding responsivo y control de zoom máximo
   const fitEntireRouteBounds = useCallback(() => {
     if (!map || typeof google === 'undefined' || !google.maps?.LatLngBounds) return;
-    const bounds = new google.maps.LatLngBounds();
-    let count = 0;
+    if (smartRoutePlan.mode === 'EMPTY') return;
 
-    stableStopWaypoints.forEach((pt) => {
-      if (isValidEcuadorCoordinate(pt)) {
-        bounds.extend(pt);
-        count++;
-      }
-    });
-    selectedAgent.visits.forEach((v) => {
-      if (isValidEcuadorCoordinate(v)) {
-        bounds.extend({ lat: v.lat, lng: v.lng });
-        count++;
-      }
-    });
+    lastProgrammaticMoveAtRef.current = Date.now();
 
-    if (count > 1) {
-      map.fitBounds(bounds, 55);
-    } else if (isValidEcuadorCoordinate(activeLivePosition)) {
-      map.panTo(activeLivePosition);
-      map.setZoom(15);
+    if (smartRoutePlan.mode === 'FIT_BOUNDS' && smartRoutePlan.bounds) {
+      const bounds = new google.maps.LatLngBounds(
+        { lat: smartRoutePlan.bounds.south, lng: smartRoutePlan.bounds.west },
+        { lat: smartRoutePlan.bounds.north, lng: smartRoutePlan.bounds.east }
+      );
+      map.fitBounds(bounds, smartRoutePlan.padding);
+
+      if (google.maps.event?.addListenerOnce) {
+        google.maps.event.addListenerOnce(map, 'idle', () => {
+          const currentZoom = map.getZoom();
+          if (typeof currentZoom === 'number' && currentZoom > smartRoutePlan.maxZoomAfterFit) {
+            lastProgrammaticMoveAtRef.current = Date.now();
+            map.setZoom(smartRoutePlan.maxZoomAfterFit);
+          }
+        });
+      }
+      return;
     }
-  }, [map, stableStopWaypoints, selectedAgent.visits, activeLivePosition]);
 
+    if (smartRoutePlan.mode === 'CENTER_POINT' && smartRoutePlan.center) {
+      map.panTo(smartRoutePlan.center);
+      map.setZoom(smartRoutePlan.targetZoom ?? 16);
+    }
+  }, [map, smartRoutePlan]);
+
+  // 3.A Pausar automáticamente el Auto-centrado inteligente cuando el usuario arrastra o hace zoom manual
+  useEffect(() => {
+    if (!map || typeof google === 'undefined' || !google.maps?.event) return;
+
+    const dragListener = map.addListener('dragstart', () => {
+      if (isSmartAutoCenterEnabled) {
+        onUserManualMapInteraction();
+      }
+    });
+
+    const zoomListener = map.addListener('zoom_changed', () => {
+      if (
+        shouldPauseSmartAutoCenterOnUserGesture({
+          isSmartAutoCenterEnabled,
+          lastProgrammaticMoveAtMs: lastProgrammaticMoveAtRef.current,
+          nowMs: Date.now(),
+        })
+      ) {
+        onUserManualMapInteraction();
+      }
+    });
+
+    return () => {
+      dragListener?.remove();
+      zoomListener?.remove();
+    };
+  }, [map, isSmartAutoCenterEnabled, onUserManualMapInteraction]);
+
+  // 3.B Auto-encuadre automático mientras "Auto-centrado inteligente" esté activo
+  useEffect(() => {
+    if (!map || !isSmartAutoCenterEnabled || isAutoFollowEnabled || playbackPosition) return;
+    if (smartRoutePlan.mode === 'EMPTY') return;
+    if (lastAppliedAutoSignatureRef.current === smartRoutePlan.signature) return;
+
+    lastAppliedAutoSignatureRef.current = smartRoutePlan.signature;
+    fitEntireRouteBounds();
+  }, [
+    map,
+    isSmartAutoCenterEnabled,
+    isAutoFollowEnabled,
+    playbackPosition,
+    smartRoutePlan.mode,
+    smartRoutePlan.signature,
+    fitEntireRouteBounds,
+  ]);
+
+  // 3.C Detección de Rotación de Pantalla y ResizeObserver con re-encuadre inteligente
   useEffect(() => {
     if (!map || typeof window === 'undefined') return;
 
     const triggerResize = (shouldRefit: boolean = false) => {
       if (typeof google !== 'undefined' && google.maps?.event) {
         google.maps.event.trigger(map, 'resize');
-        if (shouldRefit) {
+        if (shouldRefit && isSmartAutoCenterEnabled) {
           fitEntireRouteBounds();
         }
       }
@@ -271,13 +340,16 @@ const GoogleMapsCanvasEffects: React.FC<{
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
     };
-  }, [map, isFullscreen, fitEntireRouteBounds]);
+  }, [map, isFullscreen, isSmartAutoCenterEnabled, fitEntireRouteBounds]);
 
-  // 4. Centrar Todo el Recorrido (map.fitBounds)
+  // 4. Disparo explícito al activar "Auto-centrado inteligente" o cambiar a pantalla completa
   useEffect(() => {
     if (!map || fitBoundsTrigger === 0) return;
+    if (lastProcessedTriggerRef.current === fitBoundsTrigger) return;
+    lastProcessedTriggerRef.current = fitBoundsTrigger;
+    lastAppliedAutoSignatureRef.current = smartRoutePlan.signature;
     fitEntireRouteBounds();
-  }, [map, fitBoundsTrigger, fitEntireRouteBounds]);
+  }, [map, fitBoundsTrigger, smartRoutePlan.signature, fitEntireRouteBounds]);
 
   // 5. Trazado Vial Exacto de Ecuador (Routes API v2 `computeRoutes` + Roads API `snapToRoads`)
   // PROHIBIDO fallback silencioso a líneas rectas: si la API falla se reporta alerta persistente.
@@ -658,6 +730,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [mapTypeId, setMapTypeId] = useState<GoogleMapTypeId>('roadmap');
   const [showTrafficLayer, setShowTrafficLayer] = useState<boolean>(true);
+  const [isSmartAutoCenterEnabled, setIsSmartAutoCenterEnabled] = useState<boolean>(true);
   const [fitBoundsTrigger, setFitBoundsTrigger] = useState<number>(1);
 
   // Interruptor "🎯 Seguir en Mapa (Auto-Follow)"
@@ -1044,6 +1117,36 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
     return selectedAgent.currentLocation;
   }, [livePositionOverride, selectedAgent.currentLocation, roadStats.detailedSteps]);
 
+  // Plan de Auto-centrado inteligente calculado sobre todos los puntos de ruta activos del ejecutivo
+  const smartRoutePlan = useMemo<SmartAutoCenterPlan>(() => {
+    const collected = collectActiveExecutiveRoutePoints({
+      routeHistory: selectedAgent.routeHistory,
+      visits: selectedAgent.visits,
+      liveTrajectoryNodes,
+      detailedRoadSteps: roadStats.detailedSteps,
+      activeLivePosition,
+    });
+    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    return computeSmartAutoCenterPlan(collected, {
+      isFullscreen,
+      viewportWidth,
+    });
+  }, [
+    selectedAgent.routeHistory,
+    selectedAgent.visits,
+    liveTrajectoryNodes,
+    roadStats.detailedSteps,
+    activeLivePosition,
+    isFullscreen,
+  ]);
+
+  // Ceder Auto-centrado inteligente cuando el usuario activa Auto-Follow o Reproducción animada
+  useEffect(() => {
+    if (isAutoFollowEnabled || isPlayingRoute) {
+      setIsSmartAutoCenterEnabled(false);
+    }
+  }, [isAutoFollowEnabled, isPlayingRoute]);
+
   // Micro-nodos interactivos (Puntos de Paso y Auditoría) estrictamente sobre la polilínea vial real
   const trajectoryCheckpoints = useMemo<LiveTrajectoryNode[]>(() => {
     if (roadStats.detailedSteps.length < 2) {
@@ -1220,13 +1323,25 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => !prev);
-    setTimeout(() => setFitBoundsTrigger((c) => c + 1), 180);
-  }, []);
+    if (isSmartAutoCenterEnabled) {
+      setTimeout(() => setFitBoundsTrigger((c) => c + 1), 180);
+    }
+  }, [isSmartAutoCenterEnabled]);
 
-  const handleCenterFullRoute = useCallback(() => {
+  const handleToggleSmartAutoCenter = useCallback(() => {
+    if (isSmartAutoCenterEnabled) {
+      setIsSmartAutoCenterEnabled(false);
+      return;
+    }
     setIsAutoFollowEnabled(false);
+    setIsPlayingRoute(false);
+    setIsSmartAutoCenterEnabled(true);
     setFitBoundsTrigger((c) => c + 1);
-  }, [setIsAutoFollowEnabled]);
+  }, [isSmartAutoCenterEnabled, setIsAutoFollowEnabled, setIsPlayingRoute]);
+
+  const handleUserManualMapInteraction = useCallback(() => {
+    setIsSmartAutoCenterEnabled(false);
+  }, []);
 
   const fraudCoordsList = useMemo(
     () =>
@@ -1318,12 +1433,44 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
 
             <button
               type="button"
-              onClick={handleCenterFullRoute}
-              className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-amber-300 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-              title="Ajusta automáticamente el zoom para mostrar todas las visitas y calles del día en pantalla (map.fitBounds)"
+              data-testid="smart-autocenter-btn"
+              aria-pressed={isSmartAutoCenterEnabled}
+              data-smart-autocenter={isSmartAutoCenterEnabled ? 'active' : 'paused'}
+              data-active-route-points={smartRoutePlan.pointsCount}
+              onClick={handleToggleSmartAutoCenter}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isSmartAutoCenterEnabled
+                  ? 'bg-amber-50 hover:bg-amber-100/90 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-900 dark:text-amber-200 border-amber-400/80 dark:border-amber-500/60 shadow-xs'
+                  : 'bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+              }`}
+              title={
+                isSmartAutoCenterEnabled
+                  ? `Auto-centrado inteligente activo (${smartRoutePlan.pointsCount} puntos de ruta encuadrados automáticamente). Haz clic para pausar o arrastra el mapa para navegar libremente.`
+                  : `Activar Auto-centrado inteligente para ajustar automáticamente el zoom y encuadrar los ${smartRoutePlan.pointsCount} puntos de ruta activos del ejecutivo.`
+              }
             >
-              <Crosshair className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />
-              <span>Centrar</span>
+              <Focus
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  isSmartAutoCenterEnabled
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              />
+              <span>Auto-centrado inteligente</span>
+              {smartRoutePlan.pointsCount > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
+                    isSmartAutoCenterEnabled
+                      ? 'bg-amber-500/20 dark:bg-amber-400/20 text-amber-900 dark:text-amber-200'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {isSmartAutoCenterEnabled && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  )}
+                  {smartRoutePlan.pointsCount} pts
+                </span>
+              )}
             </button>
 
             <button
@@ -1423,12 +1570,14 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
             }}
             className="w-full h-full min-h-[500px] flex-1"
           >
-            {/* Efectos de Trazado Vial Exacto por Calles (`steps[].path`), Flechas cada 60px, Auto-Follow y Geocercas */}
+            {/* Efectos de Trazado Vial Exacto por Calles (`steps[].path`), Flechas cada 60px, Auto-Follow y Auto-centrado inteligente */}
             <GoogleMapsCanvasEffects
               selectedAgent={selectedAgent}
               liveTrajectoryNodes={liveTrajectoryNodes}
               activeLivePosition={activeLivePosition}
               isAutoFollowEnabled={isAutoFollowEnabled}
+              isSmartAutoCenterEnabled={isSmartAutoCenterEnabled}
+              smartRoutePlan={smartRoutePlan}
               playbackPosition={
                 currentPlaybackStep
                   ? { lat: currentPlaybackStep.lat, lng: currentPlaybackStep.lng }
@@ -1441,6 +1590,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               drawingPoints={drawingPoints}
               fitBoundsTrigger={fitBoundsTrigger}
               isFullscreen={isFullscreen}
+              onUserManualMapInteraction={handleUserManualMapInteraction}
               onRoadStatsComputed={setRoadStats}
               onTrajectoryHoverOrClick={handleTrajectoryHoverOrClick}
             />

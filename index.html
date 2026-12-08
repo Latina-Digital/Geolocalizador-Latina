@@ -61,6 +61,63 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (function () {
+        // Immediately purge legacy SW caches that could serve stale Vite modules
+        try {
+          if ('caches' in window) {
+            caches.keys().then(function (keys) {
+              keys.forEach(function (k) {
+                if (k.indexOf('geolatina-pwa-v3.0') === 0) {
+                  caches.delete(k).catch(function () {});
+                }
+              });
+            }).catch(function () {});
+          }
+        } catch (e) {}
+
+        // Self-healing watchdog: if #root stays completely empty after 4.5s (e.g. stale browser SW cache), reset SW/caches and reload once
+        window.addEventListener('DOMContentLoaded', function () {
+          window.setTimeout(function () {
+            var root = document.getElementById('root');
+            if (root && root.childElementCount === 0) {
+              var guardKey = 'geolatina_wsod_autorecover_v32';
+              var alreadyRecovered = false;
+              try {
+                alreadyRecovered = sessionStorage.getItem(guardKey) === '1';
+              } catch (e) {}
+              if (!alreadyRecovered) {
+                try {
+                  sessionStorage.setItem(guardKey, '1');
+                } catch (e) {}
+                var tasks = [];
+                try {
+                  if ('serviceWorker' in navigator) {
+                    tasks.push(
+                      navigator.serviceWorker.getRegistrations().then(function (regs) {
+                        return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                      })
+                    );
+                  }
+                } catch (e) {}
+                try {
+                  if ('caches' in window) {
+                    tasks.push(
+                      caches.keys().then(function (keys) {
+                        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                      })
+                    );
+                  }
+                } catch (e) {}
+                Promise.all(tasks).finally(function () {
+                  window.location.reload();
+                });
+              }
+            }
+          }, 4500);
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

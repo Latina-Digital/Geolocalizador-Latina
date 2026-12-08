@@ -250,23 +250,27 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
 
     // Disparar recibo oficial PDF de Cobranza SOLO si Cobranza / Cobro fue seleccionada
     if (collectionReceiptPayload) {
-      let autoDownloaded = false;
-      try {
-        await downloadCollectionReceiptPdf(collectionReceiptPayload, uiConfig.logoUrlOrBase64);
-        autoDownloaded = true;
-      } catch {
-        // El usuario conserva botones manuales de Descargar / Imprimir / WhatsApp
-      }
-
+      // Mostrar panel de confirmación al instante sin bloquear la UI por renderizado de logo/PDF
       setSavedReceiptConfirmation({
         receiptPayload: collectionReceiptPayload,
         savedActivitiesLabel: formatVisitActivitiesLabel({
           actividades: updatePayload.actividades,
         }),
         whatsappPhone: cobranzaState.whatsappPhone || visit.phone || '',
-        alreadyDownloadedPdf: autoDownloaded,
+        alreadyDownloadedPdf: false,
       });
       setWhatsAppFeedback(null);
+
+      // Descargar automáticamente el PDF corporativo en segundo plano inmediato
+      void downloadCollectionReceiptPdf(collectionReceiptPayload, uiConfig.logoUrlOrBase64)
+        .then(() => {
+          setSavedReceiptConfirmation((prev) =>
+            prev ? { ...prev, alreadyDownloadedPdf: true } : prev
+          );
+        })
+        .catch(() => {
+          // El usuario conserva botones manuales de Descargar / Imprimir / WhatsApp
+        });
       return;
     }
 

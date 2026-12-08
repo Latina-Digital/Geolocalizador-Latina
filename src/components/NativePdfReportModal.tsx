@@ -72,7 +72,7 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
   const totalVisits = targetAgent ? targetAgent.visits.length : 0;
   const compliancePct = totalVisits > 0 ? Math.round((completedVisits / totalVisits) * 100) : 0;
   const totalSales = targetAgent
-    ? targetAgent.visits.reduce((acc, v) => acc + (v.venta?.montoPedido ?? v.orderAmount ?? 0), 0)
+    ? targetAgent.visits.reduce((acc, v) => acc + (v.venta?.monto ?? v.orderAmount ?? 0), 0)
     : 0;
   const totalCollected = targetAgent
     ? targetAgent.visits.reduce(
@@ -434,9 +434,9 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
                               <div className="text-[11px] font-mono text-slate-600">
                                 {v.invoiceOrReceiptNumber || 'Sin doc.'}
                               </div>
-                              {(v.venta?.montoPedido || 0) > 0 && (v.cobranza?.montoCobrado || 0) > 0 && (
+                              {(v.venta?.monto || 0) > 0 && (v.cobranza?.montoCobrado || 0) > 0 && (
                                 <div className="text-[10px] text-slate-600 mt-0.5">
-                                  Vta: ${v.venta!.montoPedido.toFixed(2)} · Cob: ${v.cobranza!.montoCobrado.toFixed(2)}
+                                  Vta: ${v.venta!.monto.toFixed(2)} · Cob: ${v.cobranza!.montoCobrado.toFixed(2)}
                                 </div>
                               )}
                             </td>

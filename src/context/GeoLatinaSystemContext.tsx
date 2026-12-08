@@ -342,7 +342,11 @@ export const GeoLatinaSystemProvider: React.FC<{
         return next;
       });
 
-      if (config.auditLogEndpoint && (apiSemaphore === 'CONNECTED' || config.operationMode === 'PRODUCTION_LIVE')) {
+      if (
+        config.auditLogEndpoint &&
+        apiSemaphore === 'CONNECTED' &&
+        auditActor?.authMode === 'API_IIS_LIVE'
+      ) {
         executeLatinaApiFetch(
           config.auditLogEndpoint,
           {

@@ -285,8 +285,8 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
           ...baseAgent.visits[0],
           status: 'completada' as const,
           actividades: ['VENTA' as const, 'COBRANZA' as const],
-          venta: { montoPedido: 3200, numeroPedido: 'PED-10', modalidadVenta: 'Contado', observacionesVenta: '' },
-          cobranza: { montoCobrado: 950, numeroRecibo: 'REC-10', metodoPago: 'TRANSFERENCIA' as const, observacionesCobro: '' },
+          venta: { monto: 3200, numeroPedido: 'PED-10', modalidadVenta: 'EFECTIVO' as const, observaciones: '' },
+          cobranza: { montoCobrado: 950, numeroRecibo: 'REC-10', metodoPago: 'TRANSFERENCIA' as const, observaciones: '' },
         },
         {
           ...baseAgent.visits[1],

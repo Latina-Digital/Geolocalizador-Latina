@@ -89,6 +89,24 @@ import {
 import { CustomGeofence } from './types';
 import { ShieldAlert } from 'lucide-react';
 
+function safeStorageGet(key: string): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key: string, value: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage quota or iframe SecurityError
+  }
+}
+
 export default function App() {
   return (
     <GeoLatinaSystemProvider>
@@ -127,19 +145,14 @@ function GeoLatinaApplicationCore() {
 
   // Dual Theme (Light Default + Quick Dark Mode Toggle persisted in localStorage)
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window === 'undefined') return 'light';
-    const saved = window.localStorage.getItem('geolatina_theme');
+    const saved = safeStorageGet('geolatina_theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    try {
-      window.localStorage.setItem('geolatina_theme', theme);
-    } catch {
-      // ignore storage errors
-    }
+    safeStorageSet('geolatina_theme', theme);
   }, [theme]);
 
   // Google Maps Platform Demo Key Quota Exceeded state
@@ -152,7 +165,7 @@ function GeoLatinaApplicationCore() {
 
   // Current user state (Default to Director General for full power, with easy 1-click switch)
   const [currentUser, setCurrentUser] = useState<User>(() => {
-    const saved = localStorage.getItem('geo_latina_user');
+    const saved = safeStorageGet('geo_latina_user');
     if (saved) {
       try {
         return sanitizeStoredUser(JSON.parse(saved), INITIAL_USERS[0]);
@@ -200,7 +213,7 @@ function GeoLatinaApplicationCore() {
 
   // Custom Geofences state
   const [customGeofences, setCustomGeofences] = useState<CustomGeofence[]>(() => {
-    const saved = localStorage.getItem('geo_latina_geofences');
+    const saved = safeStorageGet('geo_latina_geofences');
     if (saved) {
       try {
         return sanitizeStoredGeofences(JSON.parse(saved), INITIAL_GEOFENCES);
@@ -213,7 +226,7 @@ function GeoLatinaApplicationCore() {
 
   // Agents live state
   const [agents, setAgents] = useState<Record<string, AgentRealTimeState>>(() => {
-    const saved = localStorage.getItem('geo_latina_agents');
+    const saved = safeStorageGet('geo_latina_agents');
     if (saved) {
       try {
         return sanitizeStoredAgents(JSON.parse(saved), INITIAL_AGENTS_STATE);
@@ -229,7 +242,7 @@ function GeoLatinaApplicationCore() {
 
   // Alerts
   const [alerts, setAlerts] = useState<SuspiciousAlert[]>(() => {
-    const saved = localStorage.getItem('geo_latina_alerts');
+    const saved = safeStorageGet('geo_latina_alerts');
     if (saved) {
       try {
         return sanitizeStoredAlerts(JSON.parse(saved), INITIAL_ALERTS);
@@ -356,21 +369,21 @@ function GeoLatinaApplicationCore() {
   // Real GPS watchPosition ref
   const watchIdRef = useRef<number | null>(null);
 
-  // Sync state to localStorage for offline resilience
+  // Sync state to localStorage for offline resilience (safe against quota / iframe restrictions)
   useEffect(() => {
-    localStorage.setItem('geo_latina_user', JSON.stringify(currentUser));
+    safeStorageSet('geo_latina_user', JSON.stringify(currentUser));
   }, [currentUser]);
 
   useEffect(() => {
-    localStorage.setItem('geo_latina_agents', JSON.stringify(agents));
+    safeStorageSet('geo_latina_agents', JSON.stringify(agents));
   }, [agents]);
 
   useEffect(() => {
-    localStorage.setItem('geo_latina_alerts', JSON.stringify(alerts));
+    safeStorageSet('geo_latina_alerts', JSON.stringify(alerts));
   }, [alerts]);
 
   useEffect(() => {
-    localStorage.setItem('geo_latina_geofences', JSON.stringify(customGeofences));
+    safeStorageSet('geo_latina_geofences', JSON.stringify(customGeofences));
   }, [customGeofences]);
 
   const handleSaveGeofence = (geofence: CustomGeofence) => {
