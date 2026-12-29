@@ -73,7 +73,18 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
     return stats.speedDistributionSlices;
   }, [stats.speedDistributionSlices]);
 
+  const hasData = Array.isArray(nodes) && nodes.length > 0;
+
   const centerReadout = useMemo(() => {
+    if (!hasData) {
+      return {
+        topLabel: 'SIN PUNTOS GPS',
+        mainValue: '0',
+        unit: 'registros',
+        subLabel: 'Sin señal en esta fecha',
+        accentColor: 'text-slate-400 dark:text-slate-500',
+      };
+    }
     if (chartMode === 'SPEED_DIST') {
       return {
         topLabel: 'VEL. PROMEDIO',
@@ -86,9 +97,9 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
     if (chartMode === 'GPS_ACCURACY') {
       return {
         topLabel: 'PRECISIÓN GPS',
-        mainValue: `±${stats.averageGpsAccuracyMeters}`,
-        unit: 'metros',
-        subLabel: stats.gpsQualityLabel,
+        mainValue: stats.averageGpsAccuracyMeters > 0 ? `±${stats.averageGpsAccuracyMeters}` : 'N/D',
+        unit: stats.averageGpsAccuracyMeters > 0 ? 'metros' : '',
+        subLabel: stats.averageGpsAccuracyMeters > 0 ? stats.gpsQualityLabel : 'Sin lecturas',
         accentColor: 'text-sky-600 dark:text-sky-300',
       };
     }
@@ -98,10 +109,10 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
       unit: `${formatDurationCompact(stats.movingMinutes)} / ${formatDurationCompact(
         stats.stoppedMinutes
       )} det.`,
-      subLabel: `±${stats.averageGpsAccuracyMeters}m • ${stats.movingAverageSpeedKmh} km/h`,
+      subLabel: `${stats.averageGpsAccuracyMeters > 0 ? `±${stats.averageGpsAccuracyMeters}m` : 'GPS N/D'} • ${stats.movingAverageSpeedKmh} km/h`,
       accentColor: 'text-emerald-600 dark:text-emerald-300',
     };
-  }, [chartMode, stats]);
+  }, [hasData, chartMode, stats]);
 
   return (
     <div
@@ -186,11 +197,17 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
             <span className="truncate">Precisión</span>
           </div>
           <div className="font-mono font-bold text-[12px] text-sky-600 dark:text-sky-300 leading-tight mt-0.5 tabular-nums">
-            ±{stats.averageGpsAccuracyMeters}{' '}
-            <span className="text-[9px] font-normal text-slate-400">m</span>
+            {hasData && stats.averageGpsAccuracyMeters > 0 ? (
+              <>
+                ±{stats.averageGpsAccuracyMeters}{' '}
+                <span className="text-[9px] font-normal text-slate-400">m</span>
+              </>
+            ) : (
+              'N/D'
+            )}
           </div>
           <div className="text-[8px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
-            {stats.gpsQualityLabel}
+            {hasData && stats.averageGpsAccuracyMeters > 0 ? stats.gpsQualityLabel : 'Sin GPS'}
           </div>
         </button>
       </div>
@@ -231,6 +248,19 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
       </div>
 
       {/* Contenedor del Gráfico Circular Dinámico Recharts + Desglose Lateral */}
+      {!hasData ? (
+        <div
+          data-testid="hud-stats-empty-notice"
+          className="bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl p-3 text-center space-y-1"
+        >
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+            Sin puntos GPS registrados para {executiveName}
+          </p>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+            Las estadísticas reales de velocidad, movimiento y precisión aparecerán automáticamente al recibir reportes GPS.
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-12 gap-2 items-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-2">
         <div className="col-span-5 relative h-[136px] min-w-[118px] flex items-center justify-center">
           <ResponsiveContainer width="100%" height={136} minWidth={115} minHeight={125}>
@@ -368,12 +398,13 @@ export const HudTelemetryStatsPanel: React.FC<HudTelemetryStatsPanelProps> = ({
                 <span>Vel. {stats.movingAverageSpeedKmh} km/h</span>
               </span>
               <span className="font-mono text-sky-600 dark:text-sky-300 font-bold tabular-nums">
-                GPS ±{stats.averageGpsAccuracyMeters}m
+                {stats.averageGpsAccuracyMeters > 0 ? `GPS ±${stats.averageGpsAccuracyMeters}m` : 'GPS N/D'}
               </span>
             </div>
           )}
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -11,10 +11,7 @@
 
 import { UserRole } from '../types';
 import { LatinaUserSession } from './latinaApiEngine';
-import {
-  HIERARCHY_EXECUTIVES,
-  HIERARCHY_SUPERVISORS,
-} from './commercialIntelligenceEngine';
+import { getSafeLocalStorage } from './safeBrowserStorage';
 
 export const ROLE_PERMISSIONS_STORAGE_KEY = 'geolatina_role_permissions_config_v1';
 
@@ -81,6 +78,9 @@ export interface ProfileSpecificUserOption {
   username: string;
   fullName: string;
   zoneLabel: string;
+  sucursal?: string;
+  zona?: string;
+  codigoSupervisor?: string;
   mappedGeoLatinaUserId: string;
   mappedGeoLatinaRole: UserRole;
   sysproRole: string;
@@ -214,8 +214,8 @@ export const PERMISSION_METADATA_LIST: PermissionMetadataItem[] = [
   {
     key: 'descargaApk',
     group: 'ADMIN',
-    label: 'Descarga de APK',
-    description: 'Acceso al instalador Android .APK y paquete móvil GEOLATINA.',
+    label: 'Descargar App (Android / iOS)',
+    description: 'Acceso para instalar la aplicación móvil GEO LATINA en Android e iOS con sincronización en tiempo real.',
   },
 ];
 
@@ -364,9 +364,9 @@ export const SYSTEM_PROFILE_DEFINITIONS: SystemProfileDefinition[] = [
     defaultSysproRole: 'ADMIN',
     defaultHierarchyLevel: 4,
     defaultMappedRole: 'DIRECTOR_GENERAL',
-    defaultMappedUserId: 'usr-dir',
-    defaultDisplayName: 'Briones Narváez Xavier Benji',
-    defaultUsername: 'XBRIONES',
+    defaultMappedUserId: '',
+    defaultDisplayName: 'Super Administrador SYSPRO',
+    defaultUsername: '',
     specificUsers: [],
   },
   {
@@ -378,21 +378,10 @@ export const SYSTEM_PROFILE_DEFINITIONS: SystemProfileDefinition[] = [
     defaultSysproRole: 'JEFE NACIONAL DE VENTAS',
     defaultHierarchyLevel: 3,
     defaultMappedRole: 'DIRECTOR_GENERAL',
-    defaultMappedUserId: 'usr-dir',
-    defaultDisplayName: 'Ing. Roberto Alcívar (Jefe de Ventas)',
-    defaultUsername: 'jefe.ventas',
-    specificUsers: [
-      {
-        id: 'usr-dir',
-        username: 'ralcivar',
-        fullName: 'Ing. Roberto Alcívar',
-        zoneLabel: 'Nacional (Todas las Zonas)',
-        mappedGeoLatinaUserId: 'usr-dir',
-        mappedGeoLatinaRole: 'DIRECTOR_GENERAL',
-        sysproRole: 'JEFE NACIONAL DE VENTAS',
-        hierarchyLevel: 3,
-      },
-    ],
+    defaultMappedUserId: '',
+    defaultDisplayName: 'Sin Jefe de Ventas sincronizado en SYSPRO',
+    defaultUsername: '',
+    specificUsers: [],
   },
   {
     id: 'SUPERVISOR_ZONA',
@@ -403,19 +392,10 @@ export const SYSTEM_PROFILE_DEFINITIONS: SystemProfileDefinition[] = [
     defaultSysproRole: 'SUPERVISOR VENTAS',
     defaultHierarchyLevel: 2,
     defaultMappedRole: 'SUPERVISOR_REGIONAL',
-    defaultMappedUserId: HIERARCHY_SUPERVISORS[0].id,
-    defaultDisplayName: HIERARCHY_SUPERVISORS[0].name,
-    defaultUsername: 'mparedes',
-    specificUsers: HIERARCHY_SUPERVISORS.map((sup, idx) => ({
-      id: sup.id,
-      username: idx === 0 ? 'mparedes' : 'dcardenas',
-      fullName: sup.name,
-      zoneLabel: sup.zone,
-      mappedGeoLatinaUserId: sup.id,
-      mappedGeoLatinaRole: 'SUPERVISOR_REGIONAL',
-      sysproRole: 'SUPERVISOR VENTAS',
-      hierarchyLevel: 2,
-    })),
+    defaultMappedUserId: '',
+    defaultDisplayName: 'Sin Supervisor sincronizado en SYSPRO',
+    defaultUsername: '',
+    specificUsers: [],
   },
   {
     id: 'EJECUTIVO_VENTAS',
@@ -426,26 +406,10 @@ export const SYSTEM_PROFILE_DEFINITIONS: SystemProfileDefinition[] = [
     defaultSysproRole: 'EJECUTIVO DE VENTAS',
     defaultHierarchyLevel: 1,
     defaultMappedRole: 'EJECUTIVO_VENTAS',
-    defaultMappedUserId: HIERARCHY_EXECUTIVES[0].id,
-    defaultDisplayName: HIERARCHY_EXECUTIVES[0].name,
-    defaultUsername: 'cvera',
-    specificUsers: HIERARCHY_EXECUTIVES.map((exec) => ({
-      id: exec.id,
-      username:
-        exec.id === 'agt-1'
-          ? 'cvera'
-          : exec.id === 'agt-2'
-          ? 'emendoza'
-          : exec.id === 'agt-3'
-          ? 'jsolis'
-          : 'mquintero',
-      fullName: exec.name,
-      zoneLabel: `${exec.zone} · ${exec.roleLabel}`,
-      mappedGeoLatinaUserId: exec.id,
-      mappedGeoLatinaRole: exec.id === 'trans-1' ? 'TRANSPORTISTA' : 'EJECUTIVO_VENTAS',
-      sysproRole: 'EJECUTIVO DE VENTAS',
-      hierarchyLevel: 1,
-    })),
+    defaultMappedUserId: '',
+    defaultDisplayName: 'Sin Ejecutivo sincronizado en SYSPRO',
+    defaultUsername: '',
+    specificUsers: [],
   },
   {
     id: 'COBRANZA_CARTERA',
@@ -456,33 +420,79 @@ export const SYSTEM_PROFILE_DEFINITIONS: SystemProfileDefinition[] = [
     defaultSysproRole: 'COBRANZA_CARTERA',
     defaultHierarchyLevel: 3,
     defaultMappedRole: 'DIRECTOR_GENERAL',
-    defaultMappedUserId: 'usr-cobranza',
-    defaultDisplayName: 'Lcda. Patricia Romero (Cobranza)',
-    defaultUsername: 'cobranza.cartera',
-    specificUsers: [
-      {
-        id: 'usr-cobranza',
-        username: 'promero',
-        fullName: 'Lcda. Patricia Romero (Cobranza Nacional)',
-        zoneLabel: 'Cartera Nacional Industrial Latina',
-        mappedGeoLatinaUserId: 'usr-cobranza',
-        mappedGeoLatinaRole: 'DIRECTOR_GENERAL',
-        sysproRole: 'COBRANZA_CARTERA',
-        hierarchyLevel: 3,
-      },
-      {
-        id: 'usr-cobranza-norte',
-        username: 'cobranza.norte',
-        fullName: 'Gestor de Cobranza — Zona Norte',
-        zoneLabel: 'Zona Norte & Guayaquil Metropolitano',
-        mappedGeoLatinaUserId: 'usr-sup-norte',
-        mappedGeoLatinaRole: 'SUPERVISOR_REGIONAL',
-        sysproRole: 'SUPERVISOR COBRANZA',
-        hierarchyLevel: 2,
-      },
-    ],
+    defaultMappedUserId: '',
+    defaultDisplayName: 'Sin usuario de Cobranza sincronizado en SYSPRO',
+    defaultUsername: '',
+    specificUsers: [],
   },
 ];
+
+export interface ManagedUserProfileCandidate {
+  usuario: string;
+  nombreCompleto: string;
+  rolSyspro?: string;
+  assignedProfileId?: SystemProfileId | null;
+  sucursal?: string;
+  zona?: string;
+  supervisorAsignado?: string;
+  jefeVentasAsignado?: string;
+  hierarchyLevel?: 1 | 2 | 3 | 4;
+  validationStatus?: string;
+}
+
+/**
+ * Construye dinámicamente la lista de usuarios específicos de un perfil
+ * ÚNICAMENTE a partir de los usuarios reales devueltos por SYSPRO (`managedUsers`).
+ */
+export function getProfileSpecificUsersFromManagedUsers(
+  profileId: SystemProfileId,
+  managedUsers: ManagedUserProfileCandidate[] = []
+): ProfileSpecificUserOption[] {
+  if (!Array.isArray(managedUsers) || managedUsers.length === 0) return [];
+  const def = getProfileDefinition(profileId);
+
+  return managedUsers
+    .filter((u) => {
+      if (!u || !u.usuario || u.validationStatus === 'BLOQUEADO') return false;
+      const effectiveProfile =
+        u.assignedProfileId ||
+        inferSystemProfileFromSession({ usuario: u.usuario, rol: u.rolSyspro || '' });
+      return effectiveProfile === profileId;
+    })
+    .map((u) => {
+      const cleanUser = String(u.usuario).trim().toUpperCase();
+      const sysproId = `syspro-${cleanUser.toLowerCase().replace(/[^a-z0-9_-]/g, '')}`;
+      const normRol = String(u.rolSyspro || def.defaultSysproRole).toUpperCase();
+      const mappedRole: UserRole =
+        profileId === 'SUPER_ADMIN' || profileId === 'JEFE_VENTAS' || profileId === 'COBRANZA_CARTERA'
+          ? 'DIRECTOR_GENERAL'
+          : profileId === 'SUPERVISOR_ZONA'
+            ? 'SUPERVISOR_REGIONAL'
+            : normRol.includes('TRANSPORT') || normRol.includes('DESPACH')
+              ? 'TRANSPORTISTA'
+              : 'EJECUTIVO_VENTAS';
+      const resolvedLevel: 1 | 2 | 3 | 4 =
+        u.hierarchyLevel && u.hierarchyLevel >= 1 && u.hierarchyLevel <= 4
+          ? u.hierarchyLevel
+          : def.defaultHierarchyLevel;
+      const resolvedSucursal = String(u.sucursal || u.zona || 'Nacional').trim();
+      const resolvedZona = String(u.zona || u.sucursal || 'Nacional').trim();
+      const resolvedSupervisor = String(u.supervisorAsignado || u.jefeVentasAsignado || '').trim().toUpperCase() || undefined;
+      return {
+        id: cleanUser,
+        username: cleanUser,
+        fullName: String(u.nombreCompleto || cleanUser).trim(),
+        zoneLabel: resolvedZona,
+        sucursal: resolvedSucursal,
+        zona: resolvedZona,
+        codigoSupervisor: resolvedSupervisor,
+        mappedGeoLatinaUserId: sysproId,
+        mappedGeoLatinaRole: mappedRole,
+        sysproRole: String(u.rolSyspro || def.defaultSysproRole).trim(),
+        hierarchyLevel: resolvedLevel,
+      };
+    });
+}
 
 /**
  * Verificación estricta de autorización exclusiva para el usuario XBRIONES.
@@ -650,8 +660,7 @@ export function loadRolePermissionsConfig(
   storage?: Pick<Storage, 'getItem' | 'setItem'>
 ): RolePermissionsConfig {
   const defaults = getDefaultRolePermissionsConfig();
-  const targetStorage =
-    storage || (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (!targetStorage) return defaults;
 
   try {
@@ -674,8 +683,7 @@ export function saveRolePermissionsConfig(
   config: RolePermissionsConfig,
   storage?: Pick<Storage, 'setItem'>
 ): RolePermissionsConfig {
-  const targetStorage =
-    storage || (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (targetStorage) {
     try {
       targetStorage.setItem(ROLE_PERMISSIONS_STORAGE_KEY, JSON.stringify(config));
@@ -724,7 +732,8 @@ export function getProfileDefinition(profileId: SystemProfileId): SystemProfileD
  */
 export function buildEffectiveSessionForProfile(
   realUser: LatinaUserSession | null,
-  impersonation: ActiveImpersonationState | null
+  impersonation: ActiveImpersonationState | null,
+  managedUsers: ManagedUserProfileCandidate[] = []
 ): {
   activeSession: LatinaUserSession | null;
   activeProfileId: SystemProfileId;
@@ -755,20 +764,45 @@ export function buildEffectiveSessionForProfile(
   }
 
   const def = getProfileDefinition(impersonation.profileId);
+  const dynamicUsers = getProfileSpecificUsersFromManagedUsers(impersonation.profileId, managedUsers);
   const specificUser =
-    def.specificUsers.find((u) => u.id === impersonation.specificUserId) ||
-    def.specificUsers[0] ||
+    dynamicUsers.find(
+      (u) =>
+        u.id.toUpperCase() === String(impersonation.specificUserId || '').trim().toUpperCase() ||
+        u.username.toUpperCase() === String(impersonation.specificUserId || '').trim().toUpperCase()
+    ) ||
+    dynamicUsers[0] ||
     null;
 
+  const simulatedLevel = specificUser ? specificUser.hierarchyLevel : def.defaultHierarchyLevel;
+  const simulatedUsername = specificUser ? specificUser.username : realUser.usuario;
+  const simulatedSucursal = specificUser?.sucursal || specificUser?.zoneLabel || 'Nacional';
+  const simulatedZona = specificUser?.zona || specificUser?.zoneLabel || 'Nacional';
+  const simulatedSupervisor = specificUser?.codigoSupervisor;
+
+  // Sesión simulada estrictamente aislada: NO hereda permisos, zona ni sucursal de XBRIONES
   const simulatedSession: LatinaUserSession = {
-    ...realUser,
-    usuario: specificUser ? specificUser.username : def.defaultUsername,
-    nombreCompleto: specificUser ? specificUser.fullName : def.defaultDisplayName,
+    usuario: simulatedUsername,
+    nombreCompleto: specificUser ? specificUser.fullName : `${realUser.nombreCompleto} (${def.shortLabel})`,
     rol: specificUser ? specificUser.sysproRole : def.defaultSysproRole,
-    hierarchyLevel: specificUser ? specificUser.hierarchyLevel : def.defaultHierarchyLevel,
-    admUserRole: `Simulado_${def.id}_N${specificUser ? specificUser.hierarchyLevel : def.defaultHierarchyLevel}`,
+    hierarchyLevel: simulatedLevel,
+    admUserRole: `Simulado_${def.id}_N${simulatedLevel}`,
+    sucursal: simulatedSucursal,
+    zona: simulatedZona,
+    codigoSupervisor: simulatedSupervisor,
+    token: realUser.token,
+    sessionToken: realUser.sessionToken,
+    deviceId: realUser.deviceId,
+    permisos: [],
+    aplicacion: realUser.aplicacion,
+    timestamp: realUser.timestamp,
+    expiresAt: realUser.expiresAt,
+    authMode: realUser.authMode,
     mappedGeoLatinaRole: specificUser ? specificUser.mappedGeoLatinaRole : def.defaultMappedRole,
-    mappedGeoLatinaUserId: specificUser ? specificUser.mappedGeoLatinaUserId : def.defaultMappedUserId,
+    mappedGeoLatinaUserId: specificUser
+      ? specificUser.mappedGeoLatinaUserId
+      : `syspro-${String(simulatedUsername || 'user').toLowerCase().replace(/[^a-z0-9_-]/g, '')}`,
+    impersonatedBy: realUser.usuario,
   };
 
   return {
@@ -776,6 +810,27 @@ export function buildEffectiveSessionForProfile(
     activeProfileId: def.id,
     isImpersonating: true,
     activeProfileLabel: def.shortLabel,
-    activeSpecificUserLabel: specificUser ? specificUser.fullName : def.defaultDisplayName,
+    activeSpecificUserLabel: specificUser ? specificUser.fullName : def.shortLabel,
   };
 }
+
+/**
+ * Determina si el perfil/rol activo corresponde a un rol superior a los
+ * Ejecutivos de Ventas (Nivel 2+: Supervisor de Zona, Jefe de Ventas, Super Admin)
+ * autorizado para visualizar el panel derecho HUD de Control Vital en Vivo
+ * (`.geo-ultrawide-third-panel`).
+ */
+export function canViewVitalControlHudPanel(
+  activeProfileId: SystemProfileId | null | undefined,
+  userRole?: UserRole | null
+): boolean {
+  if (userRole === 'EJECUTIVO_VENTAS' || userRole === 'TRANSPORTISTA') {
+    return false;
+  }
+  return (
+    activeProfileId === 'SUPER_ADMIN' ||
+    activeProfileId === 'JEFE_VENTAS' ||
+    activeProfileId === 'SUPERVISOR_ZONA'
+  );
+}
+

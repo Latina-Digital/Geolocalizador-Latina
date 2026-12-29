@@ -330,51 +330,11 @@ export interface CascadeFilterState {
 }
 
 /**
- * Jerarquía comercial oficial de Supervisores y Ejecutivos de Industrial Latina S.A.
+ * Jerarquía comercial — 100% dinámica desde usuarios reales de SYSPRO (cero usuarios quemados).
  */
-export const HIERARCHY_SUPERVISORS: HierarchySupervisorOption[] = [
-  {
-    id: 'usr-sup-norte',
-    name: 'Lic. Mariana Paredes',
-    zone: 'Zona Norte & Guayaquil Metropolitano',
-  },
-  {
-    id: 'usr-sup-sur',
-    name: 'Ing. Diego Cárdenas',
-    zone: 'Zona Sur & Costa Austral',
-  },
-];
+export const HIERARCHY_SUPERVISORS: HierarchySupervisorOption[] = [];
 
-export const HIERARCHY_EXECUTIVES: HierarchyExecutiveOption[] = [
-  {
-    id: 'agt-1',
-    name: 'Carlos Vera',
-    supervisorId: 'usr-sup-norte',
-    zone: 'Zona Norte & Guayaquil Metropolitano',
-    roleLabel: 'Ejecutivo Comercial Senior',
-  },
-  {
-    id: 'agt-2',
-    name: 'Elena Mendoza',
-    supervisorId: 'usr-sup-norte',
-    zone: 'Zona Norte & Guayaquil Metropolitano',
-    roleLabel: 'Ejecutiva de Ventas Corporativas',
-  },
-  {
-    id: 'agt-3',
-    name: 'Javier Solís',
-    supervisorId: 'usr-sup-norte',
-    zone: 'Zona Norte & Guayaquil Metropolitano',
-    roleLabel: 'Ejecutivo de Desarrollo Ferretero',
-  },
-  {
-    id: 'trans-1',
-    name: 'Manuel Quintero',
-    supervisorId: 'usr-sup-sur',
-    zone: 'Zona Sur & Costa Austral',
-    roleLabel: 'Ejecutivo Comercial & Logística Sur',
-  },
-];
+export const HIERARCHY_EXECUTIVES: HierarchyExecutiveOption[] = [];
 
 /**
  * Catálogo Maestro de Productos Actuales de Industrial Latina S.A. (Marcas LATINA e INDULESS)
@@ -777,577 +737,14 @@ export function calculateDaysWithoutPurchase(
 }
 
 /**
- * Datos iniciales de Cartera de Clientes e Historial de Compras de 12 Meses (M1..M12)
- * Incluye Subgrupo y Último Precio Vendido ($) por producto.
+ * Cartera de Clientes de producción — arranca en 0 y se alimenta desde ERP SYSPRO / registro real.
  */
-export const INITIAL_CLIENT_PORTFOLIO: ClientPortfolioRecord[] = [
-  {
-    id: 'cli-001',
-    codigoLatinaSoft: 'CLI-GYE-00142',
-    ruc: '0992348192001',
-    razonSocial: 'Ferretería El Tornillo Cía. Ltda.',
-    nombreComercial: 'Distribuidora Ferretera del Pacífico',
-    ciudad: 'Guayaquil',
-    sector: 'Av. Juan Tanca Marengo Km 3.5 · Kennedy Norte',
-    direccion: 'Av. Juan Tanca Marengo Km 3.5 y Av. Agustín Freire, Bodega 4',
-    lat: -2.1550,
-    lng: -79.9050,
-    categoria: 'Distribuidor Mayorista AAA',
-    estadoAtencion: 'ACTIVO',
-    cupoCreditoUsd: 45000,
-    saldoDisponibleUsd: 26550,
-    frecuenciaVisita: 'Semanal (Martes 08:30)',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    contactoNombre: 'Ing. Gonzalo Morales (Jefe de Compras)',
-    contactoTelefono: '+593 4 239 8812',
-    purchases12M: [
-      {
-        sku: 'LAT-PIN-001',
-        productName: 'Pintura Caucho Látex Supremo Interior/Exterior (Caneca 5 Gal)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Pinturas Caucho Interior',
-        unitLabel: 'Canecas',
-        totalQuantity12M: 420,
-        totalSalesUsd12M: 28770,
-        lastUnitPriceSoldUsd: 68.5,
-        lastPurchaseDate: '2026-11-04',
-        monthlyTrendUnits: [30, 32, 35, 28, 36, 40, 38, 34, 37, 36, 38, 36],
-      },
-      {
-        sku: 'LAT-CUB-020',
-        productName: 'Cubierta Galvalume Trapezoidal Prepintada Azul/Rojo 0.40mm (Plancha 6m)',
-        brand: 'LATINA',
-        productLine: 'Cubiertas y Techos',
-        subgrupo: 'Cubiertas Galvalume',
-        unitLabel: 'Planchas',
-        totalQuantity12M: 510,
-        totalSalesUsd12M: 21675,
-        lastUnitPriceSoldUsd: 42.5,
-        lastPurchaseDate: '2026-10-29',
-        monthlyTrendUnits: [40, 42, 45, 38, 44, 48, 40, 42, 45, 42, 44, 40],
-      },
-      {
-        sku: 'LAT-PIN-002',
-        productName: 'Esmalte Sintético Anticorrosivo Industrial Brillante (Galón)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Esmaltes Anticorrosivos',
-        unitLabel: 'Galones',
-        totalQuantity12M: 640,
-        totalSalesUsd12M: 12672,
-        lastUnitPriceSoldUsd: 19.8,
-        lastPurchaseDate: '2026-11-02',
-        monthlyTrendUnits: [50, 52, 48, 55, 54, 58, 50, 52, 56, 55, 54, 56],
-      },
-      {
-        sku: 'IND-MOR-050',
-        productName: 'Mortero Adhesivo Pegamento Porcelanato & Cerámica Induless (Saco 25 Kg)',
-        brand: 'INDULESS',
-        productLine: 'Morteros',
-        subgrupo: 'Morteros Adhesivos',
-        unitLabel: 'Sacos',
-        totalQuantity12M: 780,
-        totalSalesUsd12M: 7488,
-        lastUnitPriceSoldUsd: 9.6,
-        lastPurchaseDate: '2026-08-12',
-        monthlyTrendUnits: [85, 90, 80, 95, 88, 92, 85, 85, 80, 0, 0, 0],
-      },
-      {
-        sku: 'IND-REC-070',
-        productName: 'Recubrimiento Antigravilla & Undercoating Chasis Automotriz Induless (1 Litro)',
-        brand: 'INDULESS',
-        productLine: 'Recubrimientos/Antigravilla',
-        subgrupo: 'Recubrimientos Automotrices',
-        unitLabel: 'Unidades',
-        totalQuantity12M: 310,
-        totalSalesUsd12M: 2418,
-        lastUnitPriceSoldUsd: 7.8,
-        lastPurchaseDate: '2026-08-05',
-        monthlyTrendUnits: [35, 38, 32, 36, 34, 35, 34, 36, 30, 0, 0, 0],
-      },
-    ],
-  },
-  {
-    id: 'cli-002',
-    codigoLatinaSoft: 'CLI-GYE-00218',
-    ruc: '0991122334001',
-    razonSocial: 'Constructora & Estructuras Metálicas Andina S.A.',
-    nombreComercial: 'Consorcio Industrial Andino',
-    ciudad: 'Guayaquil',
-    sector: 'Vía a Daule Km 11.5 · Parque Industrial California',
-    direccion: 'Vía a Daule Km 11.5, Parque Industrial California 2, Manzana G Solar 8',
-    lat: -2.1640,
-    lng: -79.9000,
-    categoria: 'Constructora Corporativa',
-    estadoAtencion: 'SEGUIMIENTO_COBRO',
-    cupoCreditoUsd: 65000,
-    saldoDisponibleUsd: 33200,
-    frecuenciaVisita: 'Quincenal (Miércoles 10:00)',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    contactoNombre: 'Arq. Valeria Zambrano (Directora de Adquisiciones)',
-    contactoTelefono: '+593 4 210 4490',
-    purchases12M: [
-      {
-        sku: 'LAT-CUB-020',
-        productName: 'Cubierta Galvalume Trapezoidal Prepintada Azul/Rojo 0.40mm (Plancha 6m)',
-        brand: 'LATINA',
-        productLine: 'Cubiertas y Techos',
-        subgrupo: 'Cubiertas Galvalume',
-        unitLabel: 'Planchas',
-        totalQuantity12M: 920,
-        totalSalesUsd12M: 39100,
-        lastUnitPriceSoldUsd: 42.5,
-        lastPurchaseDate: '2026-11-01',
-        monthlyTrendUnits: [70, 75, 80, 72, 78, 82, 75, 76, 80, 78, 76, 78],
-      },
-      {
-        sku: 'LAT-COR-030',
-        productName: 'Correa Metálica Perfil G Galvanizada 100x50x15x2.0mm (6m)',
-        brand: 'LATINA',
-        productLine: 'Correas Metálicas',
-        subgrupo: 'Correas Perfil G',
-        unitLabel: 'Unidades',
-        totalQuantity12M: 850,
-        totalSalesUsd12M: 19890,
-        lastUnitPriceSoldUsd: 23.4,
-        lastPurchaseDate: '2026-10-28',
-        monthlyTrendUnits: [65, 70, 72, 68, 74, 75, 70, 72, 74, 70, 70, 70],
-      },
-      {
-        sku: 'IND-EMP-040',
-        productName: 'Empaste Profesional Exterior/Interior Hidrófugo Induless (Saco 20 Kg)',
-        brand: 'INDULESS',
-        productLine: 'Empastes',
-        subgrupo: 'Empastes Exteriores',
-        unitLabel: 'Sacos',
-        totalQuantity12M: 540,
-        totalSalesUsd12M: 7668,
-        lastUnitPriceSoldUsd: 14.2,
-        lastPurchaseDate: '2026-08-18',
-        monthlyTrendUnits: [60, 62, 58, 64, 60, 58, 62, 58, 58, 0, 0, 0],
-      },
-      {
-        sku: 'LAT-PIN-002',
-        productName: 'Esmalte Sintético Anticorrosivo Industrial Brillante (Galón)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Esmaltes Anticorrosivos',
-        unitLabel: 'Galones',
-        totalQuantity12M: 320,
-        totalSalesUsd12M: 6336,
-        lastUnitPriceSoldUsd: 19.8,
-        lastPurchaseDate: '2026-10-25',
-        monthlyTrendUnits: [24, 26, 25, 28, 27, 30, 26, 28, 27, 26, 27, 26],
-      },
-    ],
-  },
-  {
-    id: 'cli-003',
-    codigoLatinaSoft: 'CLI-GYE-00309',
-    ruc: '0993344556001',
-    razonSocial: 'Importadora Ferretera San Eduardo S.A.',
-    nombreComercial: 'Megacentro Ferretero Urdesa',
-    ciudad: 'Guayaquil',
-    sector: 'Av. Víctor Emilio Estrada · Urdesa Central',
-    direccion: 'Av. Víctor Emilio Estrada 812 y Guayacanes, Esquina Comercial',
-    lat: -2.1740,
-    lng: -79.9020,
-    categoria: 'Ferretería Industrial AA',
-    estadoAtencion: 'EN_RIESGO_FUGA',
-    cupoCreditoUsd: 30000,
-    saldoDisponibleUsd: 19400,
-    frecuenciaVisita: 'Semanal (Jueves 11:00)',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    executiveId: 'agt-2',
-    executiveName: 'Elena Mendoza',
-    contactoNombre: 'Econ. Patricio Cevallos (Gerente Propietario)',
-    contactoTelefono: '+593 4 288 3105',
-    purchases12M: [
-      {
-        sku: 'LAT-PIN-001',
-        productName: 'Pintura Caucho Látex Supremo Interior/Exterior (Caneca 5 Gal)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Pinturas Caucho Interior',
-        unitLabel: 'Canecas',
-        totalQuantity12M: 290,
-        totalSalesUsd12M: 19865,
-        lastUnitPriceSoldUsd: 68.5,
-        lastPurchaseDate: '2026-11-05',
-        monthlyTrendUnits: [22, 24, 25, 23, 26, 24, 25, 24, 25, 24, 24, 24],
-      },
-      {
-        sku: 'IND-DIL-010',
-        productName: 'Thinner Acrílico Automotriz & Industrial Alto Brillo (Tanque 55 Gal)',
-        brand: 'INDULESS',
-        productLine: 'Diluyentes/Thinners',
-        subgrupo: 'Diluyentes Industriales',
-        unitLabel: 'Galones',
-        totalQuantity12M: 1120,
-        totalSalesUsd12M: 9968,
-        lastUnitPriceSoldUsd: 8.9,
-        lastPurchaseDate: '2026-10-30',
-        monthlyTrendUnits: [90, 92, 95, 88, 94, 96, 92, 95, 94, 96, 94, 94],
-      },
-      {
-        sku: 'IND-BRO-080',
-        productName: 'Set Brochas Profesionales Cerda Negra & Rodillos Antigota Induless (Display 24 u)',
-        brand: 'INDULESS',
-        productLine: 'Brochas y Herramientas',
-        subgrupo: 'Brochas Profesionales',
-        unitLabel: 'Displays',
-        totalQuantity12M: 95,
-        totalSalesUsd12M: 4370,
-        lastUnitPriceSoldUsd: 46.0,
-        lastPurchaseDate: '2026-08-09',
-        monthlyTrendUnits: [10, 11, 10, 12, 11, 10, 11, 10, 10, 0, 0, 0],
-      },
-    ],
-  },
-  {
-    id: 'cli-004',
-    codigoLatinaSoft: 'CLI-GYE-00415',
-    ruc: '0994455667001',
-    razonSocial: 'Comercializadora de Acabados & Pinturas del Litoral Cía. Ltda.',
-    nombreComercial: 'Pinturas & Techos Litoral Norte',
-    ciudad: 'Guayaquil',
-    sector: 'Av. Francisco de Orellana · Alborada 12va Etapa',
-    direccion: 'Av. Francisco de Orellana, C.C. Gran Albocentro Local B-14',
-    lat: -2.1480,
-    lng: -79.9010,
-    categoria: 'Almacén Pinturero A',
-    estadoAtencion: 'ACTIVO',
-    cupoCreditoUsd: 25000,
-    saldoDisponibleUsd: 17800,
-    frecuenciaVisita: 'Semanal (Viernes 09:30)',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    executiveId: 'agt-3',
-    executiveName: 'Javier Solís',
-    contactoNombre: 'Ing. Fernando Villacreses',
-    contactoTelefono: '+593 4 227 6510',
-    purchases12M: [
-      {
-        sku: 'LAT-PIN-001',
-        productName: 'Pintura Caucho Látex Supremo Interior/Exterior (Caneca 5 Gal)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Pinturas Caucho Interior',
-        unitLabel: 'Canecas',
-        totalQuantity12M: 215,
-        totalSalesUsd12M: 14727.5,
-        lastUnitPriceSoldUsd: 68.5,
-        lastPurchaseDate: '2026-11-03',
-        monthlyTrendUnits: [16, 18, 17, 19, 18, 18, 17, 19, 18, 18, 19, 18],
-      },
-      {
-        sku: 'IND-EMP-040',
-        productName: 'Empaste Profesional Exterior/Interior Hidrófugo Induless (Saco 20 Kg)',
-        brand: 'INDULESS',
-        productLine: 'Empastes',
-        subgrupo: 'Empastes Exteriores',
-        unitLabel: 'Sacos',
-        totalQuantity12M: 490,
-        totalSalesUsd12M: 6958,
-        lastUnitPriceSoldUsd: 14.2,
-        lastPurchaseDate: '2026-10-31',
-        monthlyTrendUnits: [40, 42, 38, 41, 40, 42, 41, 40, 42, 41, 41, 42],
-      },
-      {
-        sku: 'LAT-DIL-012',
-        productName: 'Diluyente Sintético Estándar Latina (Caja 12 Litros)',
-        brand: 'LATINA',
-        productLine: 'Diluyentes/Thinners',
-        subgrupo: 'Diluyentes Industriales',
-        unitLabel: 'Cajas',
-        totalQuantity12M: 140,
-        totalSalesUsd12M: 3360,
-        lastUnitPriceSoldUsd: 24.0,
-        lastPurchaseDate: '2026-08-14',
-        monthlyTrendUnits: [15, 16, 15, 16, 15, 16, 16, 15, 16, 0, 0, 0],
-      },
-    ],
-  },
-  {
-    id: 'cli-005',
-    codigoLatinaSoft: 'CLI-SUR-00580',
-    ruc: '0995566778001',
-    razonSocial: 'Hierros, Cubiertas y Suministros Navales Guayas S.A.',
-    nombreComercial: 'Suministros Industriales Puerto Sur',
-    ciudad: 'Guayaquil',
-    sector: 'Av. 25 de Julio · Vía Puerto Marítimo',
-    direccion: 'Av. 25 de Julio Km 4.5 diagonal a Contecon, Bodega Industrial 12',
-    lat: -2.2380,
-    lng: -79.8980,
-    categoria: 'Distribuidor Mayorista AAA',
-    estadoAtencion: 'SEGUIMIENTO_COBRO',
-    cupoCreditoUsd: 55000,
-    saldoDisponibleUsd: 28900,
-    frecuenciaVisita: 'Semanal (Lunes 09:00)',
-    supervisorId: 'usr-sup-sur',
-    supervisorName: 'Ing. Diego Cárdenas',
-    zoneName: 'Zona Sur & Costa Austral',
-    executiveId: 'trans-1',
-    executiveName: 'Manuel Quintero',
-    contactoNombre: 'Ing. Alberto Maruri (Gerente de Operaciones)',
-    contactoTelefono: '+593 4 248 9021',
-    purchases12M: [
-      {
-        sku: 'LAT-CUB-020',
-        productName: 'Cubierta Galvalume Trapezoidal Prepintada Azul/Rojo 0.40mm (Plancha 6m)',
-        brand: 'LATINA',
-        productLine: 'Cubiertas y Techos',
-        subgrupo: 'Cubiertas Galvalume',
-        unitLabel: 'Planchas',
-        totalQuantity12M: 760,
-        totalSalesUsd12M: 32300,
-        lastUnitPriceSoldUsd: 42.5,
-        lastPurchaseDate: '2026-11-06',
-        monthlyTrendUnits: [60, 62, 65, 64, 63, 66, 62, 64, 65, 63, 64, 62],
-      },
-      {
-        sku: 'LAT-PIN-002',
-        productName: 'Esmalte Sintético Anticorrosivo Industrial Brillante (Galón)',
-        brand: 'LATINA',
-        productLine: 'Pinturas Arquitectónicas e Industriales',
-        subgrupo: 'Esmaltes Anticorrosivos',
-        unitLabel: 'Galones',
-        totalQuantity12M: 580,
-        totalSalesUsd12M: 11484,
-        lastUnitPriceSoldUsd: 19.8,
-        lastPurchaseDate: '2026-11-02',
-        monthlyTrendUnits: [46, 48, 50, 47, 49, 50, 48, 49, 48, 48, 49, 48],
-      },
-      {
-        sku: 'IND-SEL-060',
-        productName: 'Sellador Elastómero Impermeabilizante de Cubiertas & Fisuras (Galón)',
-        brand: 'INDULESS',
-        productLine: 'Selladores',
-        subgrupo: 'Selladores Elastómeros',
-        unitLabel: 'Galones',
-        totalQuantity12M: 220,
-        totalSalesUsd12M: 4730,
-        lastUnitPriceSoldUsd: 21.5,
-        lastPurchaseDate: '2026-08-10',
-        monthlyTrendUnits: [24, 25, 24, 26, 24, 25, 24, 24, 24, 0, 0, 0],
-      },
-    ],
-  },
-];
+export const INITIAL_CLIENT_PORTFOLIO: ClientPortfolioRecord[] = [];
 
 /**
- * Facturas iniciales por vencer y vencidas para el módulo de Cartera y Seguimiento de Cobros
+ * Facturas por cobrar de producción — arranca en 0 y se alimenta desde ERP SYSPRO / registro real.
  */
-export const INITIAL_RECEIVABLE_INVOICES: ReceivableInvoiceRecord[] = [
-  {
-    id: 'inv-001',
-    invoiceNumber: 'FAC-001-002-0089412',
-    clientId: 'cli-002',
-    clientName: 'Constructora & Estructuras Metálicas Andina S.A.',
-    clientRuc: '0991122334001',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    issueDate: '2026-09-20',
-    dueDate: '2026-11-04',
-    creditTermDays: 45,
-    originalAmountUsd: 18400.0,
-    appliedCreditsUsd: 3200.0,
-    pendingBalanceUsd: 15200.0,
-    daysToMaturity: -7, // Vencida hace 7 días
-    followUps: [
-      {
-        id: 'fup-101',
-        invoiceId: 'inv-001',
-        status: 'Contactado - Promesa de Pago',
-        promiseDate: '2026-11-12',
-        reminderTime: '10:30',
-        receiptNumber: 'COMP-TES-8821',
-        committedOrPaidAmountUsd: 15200.0,
-        notes: 'Tesorería confirma transferencia SPI aprobada para mañana antes del mediodía.',
-        registeredBy: 'Carlos Vera',
-        registeredRole: 'VENDEDOR',
-        createdAt: '2026-11-09 15:20',
-      },
-    ],
-  },
-  {
-    id: 'inv-002',
-    invoiceNumber: 'FAC-001-002-0090105',
-    clientId: 'cli-001',
-    clientName: 'Ferretería El Tornillo Cía. Ltda.',
-    clientRuc: '0992348192001',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    issueDate: '2026-10-12',
-    dueDate: '2026-11-11',
-    creditTermDays: 30,
-    originalAmountUsd: 12850.0,
-    appliedCreditsUsd: 2400.0,
-    pendingBalanceUsd: 10450.0,
-    daysToMaturity: 0, // Vence HOY
-    followUps: [
-      {
-        id: 'fup-102',
-        invoiceId: 'inv-002',
-        status: 'Pendiente de Retención',
-        promiseDate: '2026-11-11',
-        reminderTime: '14:00',
-        receiptNumber: 'RET-001-99201',
-        committedOrPaidAmountUsd: 10450.0,
-        notes: 'Cliente tiene listo cheque certificado y comprobante electrónico de retención 1.75%.',
-        registeredBy: 'Carlos Vera',
-        registeredRole: 'VENDEDOR',
-        createdAt: '2026-11-10 11:15',
-      },
-    ],
-  },
-  {
-    id: 'inv-003',
-    invoiceNumber: 'FAC-001-002-0090388',
-    clientId: 'cli-001',
-    clientName: 'Ferretería El Tornillo Cía. Ltda.',
-    clientRuc: '0992348192001',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    issueDate: '2026-10-16',
-    dueDate: '2026-11-15',
-    creditTermDays: 30,
-    originalAmountUsd: 9500.0,
-    appliedCreditsUsd: 1500.0,
-    pendingBalanceUsd: 8000.0,
-    daysToMaturity: 4, // Por vencer en 4 días (1 a 7 días -> Ámbar/Naranja, y < 5 días en KPI crítico)
-    followUps: [],
-  },
-  {
-    id: 'inv-004',
-    invoiceNumber: 'FAC-001-002-0090740',
-    clientId: 'cli-003',
-    clientName: 'Importadora Ferretera San Eduardo S.A.',
-    clientRuc: '0993344556001',
-    executiveId: 'agt-2',
-    executiveName: 'Elena Mendoza',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    issueDate: '2026-10-22',
-    dueDate: '2026-11-21',
-    creditTermDays: 30,
-    originalAmountUsd: 11600.0,
-    appliedCreditsUsd: 1000.0,
-    pendingBalanceUsd: 10600.0,
-    daysToMaturity: 10, // Próxima a vencer (6 a 15 días -> Amarillo)
-    followUps: [
-      {
-        id: 'fup-103',
-        invoiceId: 'inv-004',
-        status: 'Abono Parcial Recibido',
-        promiseDate: '2026-11-21',
-        reminderTime: '09:30',
-        receiptNumber: 'REC-COB-4410',
-        committedOrPaidAmountUsd: 1000.0,
-        notes: 'Se registró abono inicial de $1,000 USD y se programó cancelación del saldo al vencimiento.',
-        registeredBy: 'Elena Mendoza',
-        registeredRole: 'VENDEDOR',
-        createdAt: '2026-11-08 16:40',
-      },
-    ],
-  },
-  {
-    id: 'inv-005',
-    invoiceNumber: 'FAC-001-002-0091120',
-    clientId: 'cli-004',
-    clientName: 'Comercializadora de Acabados & Pinturas del Litoral Cía. Ltda.',
-    clientRuc: '0994455667001',
-    executiveId: 'agt-3',
-    executiveName: 'Javier Solís',
-    supervisorId: 'usr-sup-norte',
-    supervisorName: 'Lic. Mariana Paredes',
-    zoneName: 'Zona Norte & Guayaquil Metropolitano',
-    issueDate: '2026-11-01',
-    dueDate: '2026-12-01',
-    creditTermDays: 30,
-    originalAmountUsd: 7200.0,
-    appliedCreditsUsd: 0,
-    pendingBalanceUsd: 7200.0,
-    daysToMaturity: 20, // Preventivo (> 15 días -> Verde)
-    followUps: [],
-  },
-  {
-    id: 'inv-006',
-    invoiceNumber: 'FAC-001-003-0045190',
-    clientId: 'cli-005',
-    clientName: 'Hierros, Cubiertas y Suministros Navales Guayas S.A.',
-    clientRuc: '0995566778001',
-    executiveId: 'trans-1',
-    executiveName: 'Manuel Quintero',
-    supervisorId: 'usr-sup-sur',
-    supervisorName: 'Ing. Diego Cárdenas',
-    zoneName: 'Zona Sur & Costa Austral',
-    issueDate: '2026-09-25',
-    dueDate: '2026-11-09',
-    creditTermDays: 45,
-    originalAmountUsd: 19500.0,
-    appliedCreditsUsd: 3400.0,
-    pendingBalanceUsd: 16100.0,
-    daysToMaturity: -2, // Vencida hace 2 días
-    followUps: [
-      {
-        id: 'fup-104',
-        invoiceId: 'inv-006',
-        status: 'En trámite de Nota de Crédito (NC)',
-        promiseDate: '2026-11-13',
-        reminderTime: '11:00',
-        receiptNumber: 'NC-002-00812',
-        committedOrPaidAmountUsd: 16100.0,
-        notes: 'Aplicada NC por descuento pronto pago en volumen de cubiertas; saldo neto listo para cobro.',
-        registeredBy: 'Manuel Quintero',
-        registeredRole: 'VENDEDOR',
-        createdAt: '2026-11-10 09:45',
-      },
-    ],
-  },
-  {
-    id: 'inv-007',
-    invoiceNumber: 'FAC-001-003-0045890',
-    clientId: 'cli-005',
-    clientName: 'Hierros, Cubiertas y Suministros Navales Guayas S.A.',
-    clientRuc: '0995566778001',
-    executiveId: 'trans-1',
-    executiveName: 'Manuel Quintero',
-    supervisorId: 'usr-sup-sur',
-    supervisorName: 'Ing. Diego Cárdenas',
-    zoneName: 'Zona Sur & Costa Austral',
-    issueDate: '2026-10-20',
-    dueDate: '2026-11-19',
-    creditTermDays: 30,
-    originalAmountUsd: 10000.0,
-    appliedCreditsUsd: 0,
-    pendingBalanceUsd: 10000.0,
-    daysToMaturity: 8, // Próxima a vencer (8 a 15 días)
-    followUps: [],
-  },
-];
+export const INITIAL_RECEIVABLE_INVOICES: ReceivableInvoiceRecord[] = [];
 
 /**
  * 1. MOTOR DE VISUALIZACIÓN EN CASCADA JERÁRQUICA (ROLL-UP & DRILL-DOWN)
@@ -1355,8 +752,16 @@ export const INITIAL_RECEIVABLE_INVOICES: ReceivableInvoiceRecord[] = [
  * según el rol del usuario autenticado y la selección actual en la cascada.
  */
 export function resolveEffectiveCascadeFilter(
-  session: Pick<LatinaUserSession, 'rol' | 'usuario' | 'mappedGeoLatinaUserId'> | null | undefined,
-  requestedFilter: CascadeFilterState
+  session:
+    | (Pick<LatinaUserSession, 'rol' | 'usuario' | 'mappedGeoLatinaUserId'> &
+        Partial<Pick<LatinaUserSession, 'nombreCompleto' | 'sucursal' | 'hierarchyLevel'>>)
+    | null
+    | undefined,
+  requestedFilter: CascadeFilterState,
+  options?: {
+    supervisors?: HierarchySupervisorOption[];
+    executives?: HierarchyExecutiveOption[];
+  }
 ): {
   hierarchyLevel: 1 | 2 | 3 | 4;
   canSelectSupervisor: boolean;
@@ -1367,33 +772,144 @@ export function resolveEffectiveCascadeFilter(
   effectiveExecutiveId: string;
   effectiveClientId: string;
 } {
-  const level = getRoleHierarchyLevel(session?.rol, session?.usuario);
-  const mappedId = session?.mappedGeoLatinaUserId || 'usr-dir';
+  const supervisors = Array.isArray(options?.supervisors) ? options.supervisors : [];
+  const executives = Array.isArray(options?.executives) ? options.executives : [];
 
-  // Nivel 1: EJECUTIVO_VENTAS / VENDEDOR / TRANSPORTISTA -> Exclusivamente su propia cartera
+  const level = getRoleHierarchyLevel(session?.rol, session?.usuario);
+  const cleanUserSlug = String(session?.usuario || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '');
+  const mappedId = session?.mappedGeoLatinaUserId || (cleanUserSlug ? `syspro-${cleanUserSlug}` : '');
+  const normRol = (session?.rol || '').toUpperCase().trim();
+  const normBranch = (session?.sucursal || '').toLowerCase().trim();
+
+  const resolveSupervisorFromBranch = (): HierarchySupervisorOption | null => {
+    if (!normBranch || supervisors.length === 0) return null;
+    return (
+      supervisors.find((s) => {
+        const z = (s.zone || '').toLowerCase();
+        const n = (s.name || '').toLowerCase();
+        return (z && (normBranch.includes(z) || z.includes(normBranch))) || (n && normBranch.includes(n));
+      }) || null
+    );
+  };
+
+  // Perfil Cobranza / Gestor(a) de Cobranza: acceso a cartera por cobrar (por zona asignada o nacional)
+  if (normRol.includes('COBRANZA') || normRol.includes('CARTERA')) {
+    const matchedZoneSup =
+      supervisors.find((s) => s.id === mappedId) || resolveSupervisorFromBranch();
+
+    if (matchedZoneSup && (mappedId === matchedZoneSup.id || normBranch.includes('zona'))) {
+      const teamExecutives = executives.filter((e) => e.supervisorId === matchedZoneSup.id);
+      const validExec =
+        requestedFilter.executiveId !== 'ALL' &&
+        teamExecutives.some((e) => e.id === requestedFilter.executiveId)
+          ? requestedFilter.executiveId
+          : 'ALL';
+
+      return {
+        hierarchyLevel: level,
+        canSelectSupervisor: false,
+        canSelectExecutive: true,
+        availableSupervisors: [matchedZoneSup],
+        availableExecutives: teamExecutives,
+        effectiveSupervisorId: matchedZoneSup.id,
+        effectiveExecutiveId: validExec,
+        effectiveClientId: requestedFilter.clientId || 'ALL',
+      };
+    }
+
+    const validSup =
+      requestedFilter.supervisorId !== 'ALL' &&
+      supervisors.some((s) => s.id === requestedFilter.supervisorId)
+        ? requestedFilter.supervisorId
+        : 'ALL';
+
+    const availableExecutives =
+      validSup === 'ALL' ? executives : executives.filter((e) => e.supervisorId === validSup);
+
+    const validExec =
+      requestedFilter.executiveId !== 'ALL' &&
+      availableExecutives.some((e) => e.id === requestedFilter.executiveId)
+        ? requestedFilter.executiveId
+        : 'ALL';
+
+    const nationalCobLevel: 1 | 2 | 3 | 4 =
+      session?.hierarchyLevel && session.hierarchyLevel >= 3
+        ? (Math.min(4, session.hierarchyLevel) as 3 | 4)
+        : level;
+
+    return {
+      hierarchyLevel: nationalCobLevel,
+      canSelectSupervisor: true,
+      canSelectExecutive: true,
+      availableSupervisors: supervisors,
+      availableExecutives,
+      effectiveSupervisorId: validSup,
+      effectiveExecutiveId: validExec,
+      effectiveClientId: requestedFilter.clientId || 'ALL',
+    };
+  }
+
+  // Nivel 1: EJECUTIVO_VENTAS / VENDEDOR / IMPULSADOR / ASESOR CORPORATIVO / AUXILIAR DE BODEGA
   if (level === 1) {
-    const ownExec =
-      HIERARCHY_EXECUTIVES.find((e) => e.id === mappedId) || HIERARCHY_EXECUTIVES[0];
-    const ownSup =
-      HIERARCHY_SUPERVISORS.find((s) => s.id === ownExec.supervisorId) || HIERARCHY_SUPERVISORS[0];
+    const matchedExec = executives.find(
+      (e) => e.id === mappedId || (cleanUserSlug && e.id === `live-${cleanUserSlug}`)
+    );
+    if (matchedExec) {
+      const ownSup = supervisors.find((s) => s.id === matchedExec.supervisorId) || null;
+      return {
+        hierarchyLevel: 1,
+        canSelectSupervisor: false,
+        canSelectExecutive: false,
+        availableSupervisors: ownSup ? [ownSup] : [],
+        availableExecutives: [matchedExec],
+        effectiveSupervisorId: ownSup ? ownSup.id : 'ALL',
+        effectiveExecutiveId: matchedExec.id,
+        effectiveClientId: requestedFilter.clientId || 'ALL',
+      };
+    }
+
+    const ownSup = resolveSupervisorFromBranch();
+    const dynamicExec: HierarchyExecutiveOption = {
+      id: mappedId || `syspro-${cleanUserSlug || 'usuario'}`,
+      name: session?.nombreCompleto || session?.usuario || 'Ejecutivo SYSPRO',
+      roleLabel: session?.rol || 'VENDEDOR',
+      supervisorId: ownSup?.id || '',
+      zone: session?.sucursal || ownSup?.zone || 'Nacional',
+    };
 
     return {
       hierarchyLevel: 1,
       canSelectSupervisor: false,
       canSelectExecutive: false,
-      availableSupervisors: [ownSup],
-      availableExecutives: [ownExec],
-      effectiveSupervisorId: ownSup.id,
-      effectiveExecutiveId: ownExec.id,
+      availableSupervisors: ownSup ? [ownSup] : [],
+      availableExecutives: [dynamicExec],
+      effectiveSupervisorId: ownSup ? ownSup.id : 'ALL',
+      effectiveExecutiveId: dynamicExec.id,
       effectiveClientId: requestedFilter.clientId || 'ALL',
     };
   }
 
-  // Nivel 2: SUPERVISOR -> Visualiza el consolidado de su zona y filtra por los Ejecutivos a su cargo
+  // Nivel 2: SUPERVISOR -> Consolidado de su zona y ejecutivos a cargo reales de SYSPRO
   if (level === 2) {
     const ownSup =
-      HIERARCHY_SUPERVISORS.find((s) => s.id === mappedId) || HIERARCHY_SUPERVISORS[0];
-    const teamExecutives = HIERARCHY_EXECUTIVES.filter((e) => e.supervisorId === ownSup.id);
+      supervisors.find(
+        (s) => s.id === mappedId || (cleanUserSlug && s.id === `syspro-${cleanUserSlug}`)
+      ) ||
+      resolveSupervisorFromBranch() ||
+      (session?.usuario
+        ? {
+            id: mappedId || `syspro-${cleanUserSlug}`,
+            name: session.nombreCompleto || session.usuario,
+            zone: session.sucursal || 'Nacional',
+          }
+        : null);
+
+    const teamExecutives = ownSup
+      ? executives.filter((e) => e.supervisorId === ownSup.id)
+      : [];
     const validExec =
       requestedFilter.executiveId !== 'ALL' &&
       teamExecutives.some((e) => e.id === requestedFilter.executiveId)
@@ -1404,25 +920,23 @@ export function resolveEffectiveCascadeFilter(
       hierarchyLevel: 2,
       canSelectSupervisor: false,
       canSelectExecutive: true,
-      availableSupervisors: [ownSup],
+      availableSupervisors: ownSup ? [ownSup] : [],
       availableExecutives: teamExecutives,
-      effectiveSupervisorId: ownSup.id,
+      effectiveSupervisorId: ownSup ? ownSup.id : 'ALL',
       effectiveExecutiveId: validExec,
       effectiveClientId: requestedFilter.clientId || 'ALL',
     };
   }
 
-  // Nivel 3 y 4: JEFE_VENTAS / GERENCIA / ADMIN -> Cascada Multinivel Completa
+  // Nivel 3 y 4: JEFE_VENTAS / GERENCIA / ADMIN -> Cascada Multinivel Completa (100% SYSPRO)
   const validSup =
     requestedFilter.supervisorId !== 'ALL' &&
-    HIERARCHY_SUPERVISORS.some((s) => s.id === requestedFilter.supervisorId)
+    supervisors.some((s) => s.id === requestedFilter.supervisorId)
       ? requestedFilter.supervisorId
       : 'ALL';
 
   const availableExecutives =
-    validSup === 'ALL'
-      ? HIERARCHY_EXECUTIVES
-      : HIERARCHY_EXECUTIVES.filter((e) => e.supervisorId === validSup);
+    validSup === 'ALL' ? executives : executives.filter((e) => e.supervisorId === validSup);
 
   const validExec =
     requestedFilter.executiveId !== 'ALL' &&
@@ -1434,7 +948,7 @@ export function resolveEffectiveCascadeFilter(
     hierarchyLevel: level,
     canSelectSupervisor: true,
     canSelectExecutive: true,
-    availableSupervisors: HIERARCHY_SUPERVISORS,
+    availableSupervisors: supervisors,
     availableExecutives,
     effectiveSupervisorId: validSup,
     effectiveExecutiveId: validExec,
@@ -2265,6 +1779,51 @@ export function applyInvoiceFollowUpToCollection(
 }
 
 /**
+ * Sincroniza el saldo disponible de crédito y el estado de atención del cliente
+ * en la cartera comercial cuando se aplica un abono o cobro total sobre una factura.
+ */
+export function applyCollectionPaymentToClientPortfolio(
+  clients: ClientPortfolioRecord[],
+  updatedInvoices: ReceivableInvoiceRecord[],
+  targetInvoice: ReceivableInvoiceRecord,
+  paidAmountUsd: number
+): ClientPortfolioRecord[] {
+  const safePaid = Math.max(0, Number(paidAmountUsd) || 0);
+  if (safePaid <= 0) return clients;
+
+  return clients.map((client) => {
+    const matchesClient =
+      client.id === targetInvoice.clientId ||
+      (client.ruc && targetInvoice.clientRuc && client.ruc.trim() === targetInvoice.clientRuc.trim());
+    if (!matchesClient) return client;
+
+    const nextAvailable = Math.min(
+      client.cupoCreditoUsd,
+      Number((client.saldoDisponibleUsd + safePaid).toFixed(2))
+    );
+
+    const remainingDebtForClient = updatedInvoices
+      .filter(
+        (inv) =>
+          inv.clientId === client.id ||
+          (inv.clientRuc && client.ruc && inv.clientRuc.trim() === client.ruc.trim())
+      )
+      .reduce((acc, inv) => acc + Math.max(0, Number(inv.pendingBalanceUsd) || 0), 0);
+
+    const nextStatus: ClientAttentionStatus =
+      remainingDebtForClient <= 0.01 && client.estadoAtencion === 'SEGUIMIENTO_COBRO'
+        ? 'ACTIVO'
+        : client.estadoAtencion;
+
+    return {
+      ...client,
+      saldoDisponibleUsd: nextAvailable,
+      estadoAtencion: nextStatus,
+    };
+  });
+}
+
+/**
  * Persistencia en localStorage y sincronización en segundo plano con LatinaWebApi
  * Normaliza automáticamente los campos `subgrupo` y `lastUnitPriceSoldUsd`
  */
@@ -2320,6 +1879,15 @@ export function loadReceivableInvoicesFromCache(): ReceivableInvoiceRecord[] {
     return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_RECEIVABLE_INVOICES;
   } catch {
     return INITIAL_RECEIVABLE_INVOICES;
+  }
+}
+
+export function saveClientPortfolioToCache(clients: ClientPortfolioRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ERP_PORTFOLIO_STORAGE_KEY, JSON.stringify(clients));
+  } catch {
+    // ignore storage quota errors
   }
 }
 

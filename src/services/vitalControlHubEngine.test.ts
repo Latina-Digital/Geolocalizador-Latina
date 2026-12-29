@@ -7,15 +7,16 @@ import {
   saveVitalHubCollapsedPreference,
 } from './vitalControlHubEngine';
 import { getDefaultPermissionsForProfile } from './rolePermissionsEngine';
-import { INITIAL_AGENTS_STATE, INITIAL_ALERTS } from '../data/mockData';
 import {
-  loadClientPortfolioFromCache,
-  loadReceivableInvoicesFromCache,
-} from './commercialIntelligenceEngine';
+  TEST_AGENTS_STATE,
+  TEST_ALERTS,
+  TEST_CLIENT_PORTFOLIO,
+  TEST_RECEIVABLE_INVOICES,
+} from './commercialFixtures.test';
 
-const ALL_AGENTS = Object.values(INITIAL_AGENTS_STATE);
-const ALL_CLIENTS = loadClientPortfolioFromCache();
-const ALL_INVOICES = loadReceivableInvoicesFromCache();
+const ALL_AGENTS = Object.values(TEST_AGENTS_STATE);
+const ALL_CLIENTS = TEST_CLIENT_PORTFOLIO;
+const ALL_INVOICES = TEST_RECEIVABLE_INVOICES;
 
 describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarquía por Excepción', () => {
   it('oculta completamente el Hub cuando el switch maestro hubControlVitalHabilitado está desactivado', () => {
@@ -30,7 +31,7 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
       scopedClients: ALL_CLIENTS,
       scopedInvoices: ALL_INVOICES,
       scopedAgents: ALL_AGENTS,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: [],
       apiSemaphore: 'CONNECTED',
       isGpsLiveActive: true,
@@ -42,9 +43,9 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
   });
 
   it('EJECUTIVO_VENTAS muestra estrictamente GPS, Visita/Avance y Urgencias propias sin datos TIC/API', () => {
-    const execAgent = INITIAL_AGENTS_STATE['agt-1'];
-    const execClients = ALL_CLIENTS.filter((c) => c.executiveId === 'agt-1');
-    const execInvoices = ALL_INVOICES.filter((i) => i.executiveId === 'agt-1');
+    const execAgent = TEST_AGENTS_STATE['exec-test-1'];
+    const execClients = ALL_CLIENTS.filter((c) => c.executiveId === 'exec-test-1');
+    const execInvoices = ALL_INVOICES.filter((i) => i.executiveId === 'exec-test-1');
 
     const result = computeVitalHubCards({
       activeProfileId: 'EJECUTIVO_VENTAS',
@@ -53,7 +54,7 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
       scopedInvoices: execInvoices,
       scopedAgents: [execAgent],
       activeAgentForMobile: execAgent,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: [],
       apiSemaphore: 'UNCONFIGURED', // Aunque la API esté desconectada, el vendedor NO debe ver esto
       isGpsLiveActive: true,
@@ -92,15 +93,17 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
   });
 
   it('SUPERVISOR_ZONA filtra estrictamente alertas GPS y riesgo a los agentes de su zona', () => {
-    const zoneAgents = ALL_AGENTS.filter((a) => a.user.id === 'agt-1' || a.user.id === 'agt-2');
-    const zoneClients = ALL_CLIENTS.filter((c) => c.supervisorId === 'usr-sup-norte');
-    const zoneInvoices = ALL_INVOICES.filter((i) => i.supervisorId === 'usr-sup-norte');
+    const zoneAgents = ALL_AGENTS.filter(
+      (a) => a.user.id === 'exec-test-1' || a.user.id === 'exec-test-2'
+    );
+    const zoneClients = ALL_CLIENTS.filter((c) => c.supervisorId === 'sup-test-norte');
+    const zoneInvoices = ALL_INVOICES.filter((i) => i.supervisorId === 'sup-test-norte');
 
-    // Alerta de un agente de OTRA zona ('agt-3') NO debe disparar alerta roja al supervisor Norte
+    // Alerta de un agente de OTRA zona ('exec-test-3') NO debe disparar alerta roja al supervisor Norte
     const otherZoneAlert = {
-      ...INITIAL_ALERTS[0],
+      ...TEST_ALERTS[0],
       id: 'alt-other-zone',
-      agentId: 'agt-3',
+      agentId: 'exec-test-3',
       resolved: false,
     };
 
@@ -123,8 +126,8 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
     assert.equal(gpsCard.primaryValue, '0 incidencias');
     assert.equal(gpsCard.severity, 'neutral');
 
-    // Alerta dentro de su zona ('agt-1') SÍ destaca en rojo (critical)
-    const ownZoneAlert = { ...otherZoneAlert, id: 'alt-own', agentId: 'agt-1' };
+    // Alerta dentro de su zona ('exec-test-1') SÍ destaca en rojo (critical)
+    const ownZoneAlert = { ...otherZoneAlert, id: 'alt-own', agentId: 'exec-test-1' };
     const alertZoneResult = computeVitalHubCards({
       activeProfileId: 'SUPERVISOR_ZONA',
       activePermissions: getDefaultPermissionsForProfile('SUPERVISOR_ZONA'),
@@ -176,7 +179,7 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
       scopedClients: ALL_CLIENTS,
       scopedInvoices: invoicesWithTodayPayment,
       scopedAgents: ALL_AGENTS,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: [],
       apiSemaphore: 'UNCONFIGURED',
       isGpsLiveActive: false,
@@ -277,7 +280,7 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
   });
 
   it('resume actividades combinadas (Venta, Cobranza y Visita) en la tarjeta de avance del Hub de Control Vital', () => {
-    const baseAgent = INITIAL_AGENTS_STATE['agt-1'];
+    const baseAgent = TEST_AGENTS_STATE['exec-test-1'];
     const multiActivityAgent = {
       ...baseAgent,
       visits: [
@@ -300,8 +303,8 @@ describe('vitalControlHubEngine — Adaptación por Perfil, Aislamiento y Jerarq
     const result = computeVitalHubCards({
       activeProfileId: 'EJECUTIVO_VENTAS',
       activePermissions: getDefaultPermissionsForProfile('EJECUTIVO_VENTAS'),
-      scopedClients: ALL_CLIENTS.filter((c) => c.executiveId === 'agt-1'),
-      scopedInvoices: ALL_INVOICES.filter((i) => i.executiveId === 'agt-1'),
+      scopedClients: ALL_CLIENTS.filter((c) => c.executiveId === 'exec-test-1'),
+      scopedInvoices: ALL_INVOICES.filter((i) => i.executiveId === 'exec-test-1'),
       scopedAgents: [multiActivityAgent],
       activeAgentForMobile: multiActivityAgent,
       operationalAlerts: [],

@@ -61,6 +61,7 @@ import {
   X,
 } from 'lucide-react';
 import { ModalShell } from './ui/OverlayPrimitives';
+import { CreateRealInvoiceInput } from '../services/realtimeSyncEngine';
 
 const WhatsAppIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
@@ -89,6 +90,12 @@ export interface ReceivablesCollectionsViewProps {
       }
     | void;
   onUpdateClientPhone?: (clientId: string, newFormattedPhone: string) => void;
+  onCreateInvoice?: (
+    input: Omit<
+      CreateRealInvoiceInput,
+      'supervisorId' | 'supervisorName' | 'executiveId' | 'executiveName'
+    >
+  ) => ReceivableInvoiceRecord;
   externalFilterRequest?: {
     filter: 'ALL' | 'MORA' | 'CRITICAL_0_5' | 'UPCOMING_6_15' | 'PREVENTIVE_16_PLUS';
     token: number;
@@ -124,6 +131,7 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
   embeddedInModal = false,
   onRegisterInvoiceFollowUp,
   onUpdateClientPhone,
+  onCreateInvoice,
   externalFilterRequest,
 }) => {
   const { config: sysConfig, uiConfig, activePermissions } = useGeoLatinaSystem();
@@ -150,6 +158,51 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
   }, [externalFilterRequest]);
 
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+
+  // Estado del Modal para Registrar Nueva Factura Real
+  const [isCreateInvoiceModalOpen, setIsCreateInvoiceModalOpen] = useState(false);
+  const [newInvClientId, setNewInvClientId] = useState('');
+  const [newInvClientName, setNewInvClientName] = useState('');
+  const [newInvClientRuc, setNewInvClientRuc] = useState('');
+  const [newInvNumber, setNewInvNumber] = useState('');
+  const [newInvDueDate, setNewInvDueDate] = useState(todayIso);
+  const [newInvAmountUsd, setNewInvAmountUsd] = useState('');
+  const [createInvoiceError, setCreateInvoiceError] = useState<string | null>(null);
+
+  const handleOpenCreateInvoiceModal = () => {
+    setCreateInvoiceError(null);
+    const defaultClient = clients.length === 1 ? clients[0] : null;
+    setNewInvClientId(defaultClient ? defaultClient.id : '');
+    setNewInvClientName(defaultClient ? defaultClient.razonSocial || defaultClient.nombreComercial : '');
+    setNewInvClientRuc(defaultClient ? defaultClient.ruc : '');
+    setNewInvNumber('');
+    const due = new Date(Date.now() + 15 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+    setNewInvDueDate(due);
+    setNewInvAmountUsd('');
+    setIsCreateInvoiceModalOpen(true);
+  };
+
+  const handleSubmitCreateInvoice = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateInvoice) return;
+    const cleanName = newInvClientName.trim();
+    const cleanRuc = newInvClientRuc.trim();
+    const cleanNum = newInvNumber.trim();
+    const parsedAmount = Number(newInvAmountUsd);
+    if (!cleanName || !cleanRuc || !cleanNum || !newInvDueDate || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setCreateInvoiceError('Complete cliente, RUC, número de factura, vencimiento y un monto mayor a 0.');
+      return;
+    }
+    onCreateInvoice({
+      clientId: newInvClientId || undefined,
+      clientName: cleanName,
+      clientRuc: cleanRuc,
+      invoiceNumber: cleanNum,
+      dueDate: newInvDueDate,
+      totalAmountUsd: parsedAmount,
+    });
+    setIsCreateInvoiceModalOpen(false);
+  };
 
   // Estado del Modal de Seguimiento de Cobro y Forma de Pago
   const [activeInvoiceIdForModal, setActiveInvoiceIdForModal] = useState<string | null>(null);
@@ -478,17 +531,14 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
     const result = onRegisterInvoiceFollowUp(submissionParams);
 
     if (willRecordPayment) {
+      const safeApplied = Number(activeModalInvoice.appliedCreditsUsd) || 0;
+      const safeOriginal = Number(activeModalInvoice.originalAmountUsd) || 0;
       const updatedInv = result?.targetInvoice || {
         ...activeModalInvoice,
-        appliedCreditsUsd: Number((activeModalInvoice.appliedCreditsUsd + parsedAmount).toFixed(2)),
+        appliedCreditsUsd: Number((safeApplied + parsedAmount).toFixed(2)),
         pendingBalanceUsd: Math.max(
           0,
-          Number(
-            (
-              activeModalInvoice.originalAmountUsd -
-              (activeModalInvoice.appliedCreditsUsd + parsedAmount)
-            ).toFixed(2)
-          )
+          Number((safeOriginal - (safeApplied + parsedAmount)).toFixed(2))
         ),
       };
 
@@ -720,14 +770,14 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Buscador */}
-            <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+            <div className="relative w-full sm:w-auto sm:min-w-[220px] min-w-0 flex-1 sm:flex-initial">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar factura, cliente o RUC..."
-                className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+                className="w-full bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl pl-8 pr-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
               />
             </div>
 
@@ -761,6 +811,19 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
               </button>
             </div>
 
+            {/* Nueva Factura */}
+            {onCreateInvoice && (
+              <button
+                type="button"
+                data-testid="open-create-invoice-modal-btn"
+                onClick={handleOpenCreateInvoiceModal}
+                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Nueva Factura</span>
+              </button>
+            )}
+
             {/* Exportar PDF */}
             {canExportStatementPdf && (
               <button
@@ -777,7 +840,7 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
         </div>
 
         {/* Tabla Limpia */}
-        <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 flex-1">
+        <div className="w-full overflow-x-auto geo-touch-scroll rounded-xl border border-slate-200 dark:border-slate-800 flex-1">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -798,9 +861,25 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                 <tr>
                   <td
                     colSpan={10}
-                    className="py-12 text-center text-slate-500 dark:text-slate-400 text-xs"
+                    className="py-12 px-4 text-center text-slate-500 dark:text-slate-400 text-xs"
                   >
-                    No se encontraron facturas con los criterios de filtro actuales.
+                    <div className="flex flex-col items-center justify-center gap-3">
+                      <p>
+                        {invoices.length === 0
+                          ? 'Aún no existen facturas registradas. Crea la primera factura real para iniciar la gestión de cobros.'
+                          : 'No se encontraron facturas con los criterios de filtro actuales.'}
+                      </p>
+                      {invoices.length === 0 && onCreateInvoice && (
+                        <button
+                          type="button"
+                          onClick={handleOpenCreateInvoiceModal}
+                          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Registrar primera factura</span>
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -1093,12 +1172,12 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                 className="lg:col-span-7 flex flex-col gap-3.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4"
               >
                 {/* Resumen de Saldos de Factura */}
-                <div className="grid grid-cols-3 gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800 text-xs">
-                  <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-700/60">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pb-3 border-b border-slate-100 dark:border-slate-800 text-xs">
+                  <div className="min-w-0 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-700/60">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">Original</div>
                     <div
                       data-testid="modal-invoice-original"
-                      className="font-bold text-slate-900 dark:text-white tabular-nums mt-0.5"
+                      className="font-bold text-slate-900 dark:text-white tabular-nums mt-0.5 truncate"
                     >
                       $
                       {activeModalInvoice.originalAmountUsd.toLocaleString('en-US', {
@@ -1106,13 +1185,13 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                       })}
                     </div>
                   </div>
-                  <div className="bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-700/60">
+                  <div className="min-w-0 bg-slate-50 dark:bg-slate-800/60 p-2.5 rounded-xl border border-slate-200/70 dark:border-slate-700/60">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       Abonos / NC
                     </div>
                     <div
                       data-testid="modal-invoice-credits"
-                      className="font-bold text-sky-600 dark:text-sky-400 tabular-nums mt-0.5"
+                      className="font-bold text-sky-600 dark:text-sky-400 tabular-nums mt-0.5 truncate"
                     >
                       $
                       {activeModalInvoice.appliedCreditsUsd.toLocaleString('en-US', {
@@ -1120,13 +1199,13 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                       })}
                     </div>
                   </div>
-                  <div className="bg-amber-50/70 dark:bg-amber-500/10 p-2.5 rounded-xl border border-amber-200 dark:border-amber-500/30">
+                  <div className="min-w-0 bg-amber-50/70 dark:bg-amber-500/10 p-2.5 rounded-xl border border-amber-200 dark:border-amber-500/30">
                     <div className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
                       Saldo Pendiente
                     </div>
                     <div
                       data-testid="modal-invoice-pending"
-                      className="font-extrabold text-amber-700 dark:text-amber-400 text-sm tabular-nums mt-0.5"
+                      className="font-extrabold text-amber-700 dark:text-amber-400 text-sm tabular-nums mt-0.5 truncate"
                     >
                       $
                       {activeModalInvoice.pendingBalanceUsd.toLocaleString('en-US', {
@@ -1161,7 +1240,7 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                     onChange={(e) =>
                       handleStatusChange(e.target.value as CollectionManagementStatus)
                     }
-                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-base sm:text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                   >
                     {COLLECTION_STATUS_OPTIONS.filter(
                       (st) => canRecordPaymentReceipt || !isActualPaymentCollectionStatus(st)
@@ -1187,7 +1266,7 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
                   <div
                     role="group"
                     aria-label="Forma de Pago"
-                    className="grid grid-cols-3 gap-2"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2"
                   >
                     {PAYMENT_METHOD_OPTIONS.map((opt) => {
                       const active = paymentMethod === opt.id;
@@ -1821,6 +1900,148 @@ export const ReceivablesCollectionsView: React.FC<ReceivablesCollectionsViewProp
             </div>
           </div>
         )}
+      </ModalShell>
+
+      {/* Modal para registrar una nueva factura real */}
+      <ModalShell
+        isOpen={isCreateInvoiceModalOpen}
+        onClose={() => setIsCreateInvoiceModalOpen(false)}
+        title="Registrar nueva factura por cobrar"
+        subtitle="Sincronización instantánea con Cobros, Mis Clientes y Visitas en campo"
+        icon={<FileText className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />}
+        maxWidthClass="max-w-lg"
+        testId="create-invoice-modal"
+      >
+        <form onSubmit={handleSubmitCreateInvoice} className="space-y-4">
+          {createInvoiceError && (
+            <div className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
+              {createInvoiceError}
+            </div>
+          )}
+
+          {clients.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Seleccionar cliente registrado (opcional)
+              </label>
+              <select
+                data-testid="new-invoice-client-select"
+                value={newInvClientId}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setNewInvClientId(chosenId);
+                  const found = clients.find((c) => c.id === chosenId);
+                  if (found) {
+                    setNewInvClientName(found.razonSocial || found.nombreComercial);
+                    setNewInvClientRuc(found.ruc);
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              >
+                <option value="">— Ingresar cliente manualmente —</option>
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombreComercial} · RUC {c.ruc}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Cliente *
+              </label>
+              <input
+                type="text"
+                required
+                data-testid="new-invoice-client-name-input"
+                value={newInvClientName}
+                onChange={(e) => setNewInvClientName(e.target.value)}
+                placeholder="Razón social o comercial"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                RUC / Cédula *
+              </label>
+              <input
+                type="text"
+                required
+                data-testid="new-invoice-client-ruc-input"
+                value={newInvClientRuc}
+                onChange={(e) => setNewInvClientRuc(e.target.value)}
+                placeholder="099..."
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                N° Factura *
+              </label>
+              <input
+                type="text"
+                required
+                data-testid="new-invoice-number-input"
+                value={newInvNumber}
+                onChange={(e) => setNewInvNumber(e.target.value)}
+                placeholder="FAC-001-0001"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Vencimiento *
+              </label>
+              <input
+                type="date"
+                required
+                data-testid="new-invoice-duedate-input"
+                value={newInvDueDate}
+                onChange={(e) => setNewInvDueDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Monto ($ USD) *
+              </label>
+              <input
+                type="number"
+                required
+                min="0.01"
+                step="0.01"
+                data-testid="new-invoice-amount-input"
+                value={newInvAmountUsd}
+                onChange={(e) => setNewInvAmountUsd(e.target.value)}
+                placeholder="0.00"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 geo-safe-bottom">
+            <button
+              type="button"
+              onClick={() => setIsCreateInvoiceModalOpen(false)}
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              data-testid="submit-create-invoice-btn"
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+            >
+              Guardar factura
+            </button>
+          </div>
+        </form>
       </ModalShell>
     </div>
   );

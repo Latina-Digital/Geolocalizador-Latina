@@ -1,8 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  INITIAL_CLIENT_PORTFOLIO,
-  INITIAL_RECEIVABLE_INVOICES,
   analyzeClientProductOpportunities,
   analyzeSubgroupAndChurnIntelligence,
   applyInvoiceFollowUpToCollection,
@@ -15,43 +13,57 @@ import {
   resolveEffectiveCascadeFilter,
   sortReceivableInvoices,
 } from './commercialIntelligenceEngine';
+import {
+  TEST_CLIENT_PORTFOLIO,
+  TEST_HIERARCHY_EXECUTIVES,
+  TEST_HIERARCHY_SUPERVISORS,
+  TEST_RECEIVABLE_INVOICES,
+} from './commercialFixtures.test';
 
 describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, Subgrupo, Último Precio y Cobranzas', () => {
   it('restringe correctamente el Filtro Jerárquico en Cascada según el rol (Nivel 1, Nivel 2, Nivel 3/4)', () => {
+    const hierarchyOpts = {
+      supervisors: TEST_HIERARCHY_SUPERVISORS,
+      executives: TEST_HIERARCHY_EXECUTIVES,
+    };
+
     const execCascade = resolveEffectiveCascadeFilter(
       {
         rol: 'EJECUTIVO_VENTAS',
-        usuario: 'cvera',
-        mappedGeoLatinaUserId: 'agt-1',
+        usuario: 'exec1',
+        mappedGeoLatinaUserId: 'exec-test-1',
       },
-      { supervisorId: 'ALL', executiveId: 'ALL', clientId: 'ALL' }
+      { supervisorId: 'ALL', executiveId: 'ALL', clientId: 'ALL' },
+      hierarchyOpts
     );
     assert.equal(execCascade.hierarchyLevel, 1);
     assert.equal(execCascade.canSelectSupervisor, false);
     assert.equal(execCascade.canSelectExecutive, false);
-    assert.equal(execCascade.effectiveExecutiveId, 'agt-1');
+    assert.equal(execCascade.effectiveExecutiveId, 'exec-test-1');
 
     const supCascade = resolveEffectiveCascadeFilter(
       {
         rol: 'SUPERVISOR',
-        usuario: 'mparedes',
-        mappedGeoLatinaUserId: 'usr-sup-norte',
+        usuario: 'supnorte',
+        mappedGeoLatinaUserId: 'sup-test-norte',
       },
-      { supervisorId: 'ALL', executiveId: 'agt-2', clientId: 'ALL' }
+      { supervisorId: 'ALL', executiveId: 'exec-test-2', clientId: 'ALL' },
+      hierarchyOpts
     );
     assert.equal(supCascade.hierarchyLevel, 2);
     assert.equal(supCascade.canSelectSupervisor, false);
     assert.equal(supCascade.canSelectExecutive, true);
-    assert.equal(supCascade.effectiveSupervisorId, 'usr-sup-norte');
-    assert.equal(supCascade.effectiveExecutiveId, 'agt-2');
+    assert.equal(supCascade.effectiveSupervisorId, 'sup-test-norte');
+    assert.equal(supCascade.effectiveExecutiveId, 'exec-test-2');
 
     const adminCascade = resolveEffectiveCascadeFilter(
       {
         rol: 'ADMIN',
         usuario: 'CYAGUACHI',
-        mappedGeoLatinaUserId: 'usr-dir',
+        mappedGeoLatinaUserId: 'dir-test-1',
       },
-      { supervisorId: 'ALL', executiveId: 'ALL', clientId: 'ALL' }
+      { supervisorId: 'ALL', executiveId: 'ALL', clientId: 'ALL' },
+      hierarchyOpts
     );
     assert.equal(adminCascade.hierarchyLevel, 4);
     assert.equal(adminCascade.canSelectSupervisor, true);
@@ -61,20 +73,20 @@ describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, S
 
   it('construye el Consolidado General de Toda la Cartera cuando no hay cliente individual seleccionado (id: ALL)', () => {
     const consolidated = buildConsolidatedPortfolioVirtualClient(
-      INITIAL_CLIENT_PORTFOLIO,
+      TEST_CLIENT_PORTFOLIO,
       'Todos los Clientes de la Cartera Visible'
     );
     assert.equal(consolidated.id, 'ALL');
     assert.ok(consolidated.razonSocial.includes('CONSOLIDADO GENERAL'));
     assert.ok(consolidated.purchases12M.length >= 6);
     assert.ok(
-      consolidated.cupoCreditoUsd > INITIAL_CLIENT_PORTFOLIO[0].cupoCreditoUsd,
+      consolidated.cupoCreditoUsd > TEST_CLIENT_PORTFOLIO[0].cupoCreditoUsd,
       'Debe sumar el cupo de crédito de todos los clientes visibles'
     );
   });
 
   it('ordena el Historial de Compras de 12 Meses DESC e incluye Subgrupo y Último Precio Vendido ($)', () => {
-    const client = INITIAL_CLIENT_PORTFOLIO[0]; // Ferretería El Tornillo
+    const client = TEST_CLIENT_PORTFOLIO[0]; // Ferretería El Tornillo
 
     // 1. Por Mayor Valor de Venta ($ USD) DESC
     const byValue = rankAndFilterClientPurchases12M(client.purchases12M, 'VALOR_DESC', 'TODOS');
@@ -117,7 +129,7 @@ describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, S
   });
 
   it('detecta A) Productos que ha Dejado de Comprar (>45/60/90d) y B) Productos hermanos del MISMO Subgrupo', () => {
-    const client = INITIAL_CLIENT_PORTFOLIO[0];
+    const client = TEST_CLIENT_PORTFOLIO[0];
     const subIntel = analyzeSubgroupAndChurnIntelligence(client, {});
 
     assert.ok(
@@ -149,7 +161,7 @@ describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, S
   });
 
   it('genera oportunidades accionables clásicas de Venta Cruzada, Reactivación y Up-Selling', () => {
-    const client = INITIAL_CLIENT_PORTFOLIO[0];
+    const client = TEST_CLIENT_PORTFOLIO[0];
     const analysis = analyzeClientProductOpportunities(client, {});
 
     assert.ok(analysis.crossSell.length > 0);
@@ -165,15 +177,15 @@ describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, S
     assert.equal(classifyInvoiceMaturitySemaphore(10).level, 'YELLOW_SOON');
     assert.equal(classifyInvoiceMaturitySemaphore(22).level, 'GREEN_PREVENTIVE');
 
-    const kpis = calculateReceivablesKpis(INITIAL_RECEIVABLE_INVOICES);
-    assert.equal(kpis.totalInvoicesCount, INITIAL_RECEIVABLE_INVOICES.length);
+    const kpis = calculateReceivablesKpis(TEST_RECEIVABLE_INVOICES);
+    assert.equal(kpis.totalInvoicesCount, TEST_RECEIVABLE_INVOICES.length);
     assert.ok(kpis.overdueMoraUsd > 0);
     assert.ok(kpis.critical0To5DaysUsd > 0);
 
-    const sortedUrgentFirst = sortReceivableInvoices(INITIAL_RECEIVABLE_INVOICES, 'DAYS_ASC');
+    const sortedUrgentFirst = sortReceivableInvoices(TEST_RECEIVABLE_INVOICES, 'DAYS_ASC');
     assert.ok(sortedUrgentFirst[0].daysToMaturity <= sortedUrgentFirst[1].daysToMaturity);
 
-    const result = applyInvoiceFollowUpToCollection(INITIAL_RECEIVABLE_INVOICES, {
+    const result = applyInvoiceFollowUpToCollection(TEST_RECEIVABLE_INVOICES, {
       invoiceId: 'inv-003',
       status: 'Abono Parcial Recibido',
       promiseDate: '2026-11-18',
@@ -191,20 +203,20 @@ describe('commercialIntelligenceEngine — Motor ERP/CRM en Cascada, 12M DESC, S
   });
 
   it('filtra clientes y facturas según el alcance en cascada seleccionado', () => {
-    const northExec1Clients = filterPortfolioByCascade(INITIAL_CLIENT_PORTFOLIO, {
-      effectiveSupervisorId: 'usr-sup-norte',
-      effectiveExecutiveId: 'agt-1',
+    const northExec1Clients = filterPortfolioByCascade(TEST_CLIENT_PORTFOLIO, {
+      effectiveSupervisorId: 'sup-test-norte',
+      effectiveExecutiveId: 'exec-test-1',
       effectiveClientId: 'ALL',
     });
     assert.ok(northExec1Clients.length > 0);
-    assert.ok(northExec1Clients.every((c) => c.executiveId === 'agt-1'));
+    assert.ok(northExec1Clients.every((c) => c.executiveId === 'exec-test-1'));
 
-    const southInvoices = filterInvoicesByCascade(INITIAL_RECEIVABLE_INVOICES, {
-      effectiveSupervisorId: 'usr-sup-sur',
+    const southInvoices = filterInvoicesByCascade(TEST_RECEIVABLE_INVOICES, {
+      effectiveSupervisorId: 'sup-test-sur',
       effectiveExecutiveId: 'ALL',
       effectiveClientId: 'ALL',
     });
     assert.ok(southInvoices.length > 0);
-    assert.ok(southInvoices.every((inv) => inv.supervisorId === 'usr-sup-sur'));
+    assert.ok(southInvoices.every((inv) => inv.supervisorId === 'sup-test-sur'));
   });
 });

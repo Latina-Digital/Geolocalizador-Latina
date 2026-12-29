@@ -2,15 +2,16 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeExecutiveSummaryData } from './executiveSummaryEngine';
 import {
-  loadClientPortfolioFromCache,
-  loadReceivableInvoicesFromCache,
-} from './commercialIntelligenceEngine';
-import { INITIAL_AGENTS_STATE, INITIAL_ALERTS } from '../data/mockData';
+  TEST_AGENTS_STATE,
+  TEST_ALERTS,
+  TEST_CLIENT_PORTFOLIO,
+  TEST_RECEIVABLE_INVOICES,
+} from './commercialFixtures.test';
 
 describe('executiveSummaryEngine — Validación de métricas del Resumen Ejecutivo', () => {
-  const allClients = loadClientPortfolioFromCache();
-  const allInvoices = loadReceivableInvoicesFromCache();
-  const allAgents = Object.values(INITIAL_AGENTS_STATE);
+  const allClients = TEST_CLIENT_PORTFOLIO;
+  const allInvoices = TEST_RECEIVABLE_INVOICES;
+  const allAgents = Object.values(TEST_AGENTS_STATE);
 
   it('consolida ventas 12M, mix Latina/Induless (100%), cartera, mora y fuerza de campo sin NaN', () => {
     const summary = computeExecutiveSummaryData({
@@ -18,7 +19,7 @@ describe('executiveSummaryEngine — Validación de métricas del Resumen Ejecut
       scopedClients: allClients,
       scopedInvoices: allInvoices,
       scopedAgents: allAgents,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: [],
       apiSemaphore: 'CONNECTED',
       todayIso: '2026-11-28',

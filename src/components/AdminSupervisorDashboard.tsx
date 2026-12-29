@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   User, 
   AgentRealTimeState, 
@@ -55,6 +55,25 @@ import {
 } from './LiveVitalControlHudPanel';
 import { formatMinutesToHuman, getRemainingMinutesTo9Hours } from '../utils/geoCalculations';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
+import { ModalShell } from './ui/OverlayPrimitives';
+import { createStandbyAgentForUser } from '../services/realtimeSyncEngine';
+import { CommercialHierarchyTreePanel } from './CommercialHierarchyTreePanel';
+import { GlobalErrorBoundary } from './GlobalErrorBoundary';
+import { CommercialHierarchyNode } from '../services/commercialHierarchyEngine';
+import { canViewVitalControlHudPanel } from '../services/rolePermissionsEngine';
+import { BatteryStatusBadge, DeviceTypeBadge, NetworkStatusBadge } from './DeviceBatteryBadge';
+import { DailyVisitsBitacoraPanel } from './DailyVisitsBitacoraPanel';
+import { WeeklyRuteroPanel } from './WeeklyRuteroPanel';
+import type { ClientPortfolioRecord } from '../services/commercialIntelligenceEngine';
+import type { WeeklyRuteroItem } from '../services/weeklyRuteroService';
+import {
+  calculateRouteDistanceKmFromPoints,
+  computeVisitComplianceKpi,
+} from '../services/visitPersistenceService';
+import {
+  normalizeFleetUserKey,
+  resolveUnifiedFleetTelemetry,
+} from '../services/liveLocationService';
 
 interface AdminSupervisorDashboardProps {
   currentUser: User;
@@ -65,12 +84,19 @@ interface AdminSupervisorDashboardProps {
   onResolveAlert: (alertId: string) => void;
   onExportPDF: (agentId: string) => void;
   onOpenRegisterVisitModal?: () => void;
+  onRegisterVisitFromRutero?: (item: WeeklyRuteroItem) => void;
+  clientPortfolio?: ClientPortfolioRecord[];
+  ruteroRefreshSignal?: number;
   onAddNewAlert: (alert: SuspiciousAlert) => void;
   customGeofences: CustomGeofence[];
   onSaveGeofence: (geofence: CustomGeofence) => void;
   onDeleteGeofence: (id: string) => void;
   onToggleGeofenceActive: (id: string, active: boolean) => void;
   onAssignGeofenceToAgent: (geofenceId: string, agentId: string) => void;
+  selectedHierarchyUsername?: string | null;
+  onSelectHierarchyNode?: (node: CommercialHierarchyNode | null) => void;
+  isViewAllFleetMode?: boolean;
+  onResetViewAllFleet?: () => void;
 }
 
 export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> = ({
@@ -82,27 +108,56 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
   onResolveAlert,
   onExportPDF,
   onOpenRegisterVisitModal,
+  onRegisterVisitFromRutero,
+  clientPortfolio = [],
+  ruteroRefreshSignal = 0,
   customGeofences,
   onSaveGeofence,
   onDeleteGeofence,
   onToggleGeofenceActive,
   onAssignGeofenceToAgent,
+  selectedHierarchyUsername = null,
+  onSelectHierarchyNode,
+  isViewAllFleetMode = false,
+  onResetViewAllFleet,
 }) => {
-  const { user: latinaSession, gpsFraudAlerts } = useGeoLatinaSystem();
+  const {
+    user: latinaSession,
+    gpsFraudAlerts,
+    managedUsers,
+    liveFleetByUser,
+    liveLocations,
+    liveLocationsSummary,
+    isSuperAdmin,
+    isImpersonating,
+    activeProfileId,
+    openUserAccessModal,
+    selectedRouteDate,
+    setSelectedRouteDate,
+    dbRouteHistoryByUser,
+    fetchUserRouteHistory,
+    persistedVisits,
+    isLoadingPersistedVisits,
+    refreshPersistedVisits,
+    offlineQueueCounts,
+    isFlushingOfflineQueue,
+    flushOfflineQueueNow,
+  } = useGeoLatinaSystem();
+  const showVitalControlHud = canViewVitalControlHudPanel(activeProfileId, currentUser.role);
   const [selectedZoneFilter, setSelectedZoneFilter] = useState<string>('TODAS');
   const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('TODOS');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeSideTab, setActiveSideTab] = useState<'agentes' | 'alertas' | 'geocercas' | 'visitas'>('agentes');
+  const [ruteroSubTab, setRuteroSubTab] = useState<'semanal' | 'bitacora'>('semanal');
+  const [teamSubView, setTeamSubView] = useState<'jerarquia' | 'flota'>('jerarquia');
   const [mobileBottomMode, setMobileBottomMode] = useState<'mixto' | 'mapa' | 'visitas'>('mixto');
+  const [isTabletSideDrawerOpen, setIsTabletSideDrawerOpen] = useState<boolean>(false);
 
   // Estados compartidos con el apartado HUD de Control Vital en Vivo (Parte Superior Derecha)
   const [telemetrySnapshot, setTelemetrySnapshot] =
     useState<MapLiveTelemetrySnapshot | null>(null);
   const [isAutoFollowEnabled, setIsAutoFollowEnabled] = useState<boolean>(false);
   const [isPlayingRoute, setIsPlayingRoute] = useState<boolean>(false);
-  const [selectedDateFilter, setSelectedDateFilter] = useState<string>(
-    () => new Date().toISOString().split('T')[0]
-  );
 
   // Interactive Geofence Drawing State
   const [isDrawingMode, setIsDrawingMode] = useState<boolean>(false);
@@ -118,7 +173,7 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
   const [newGeoName, setNewGeoName] = useState<string>('');
   const [newGeoZone, setNewGeoZone] = useState<string>('Zona Norte & Guayaquil Metropolitano');
   const [newGeoColor, setNewGeoColor] = useState<string>('#3b82f6');
-  const [newGeoAgents, setNewGeoAgents] = useState<string[]>(['agt-1']);
+  const [newGeoAgents, setNewGeoAgents] = useState<string[]>([]);
 
   // Handle map click during drawing mode
   const handleMapClick = (point: LatLngPoint) => {
@@ -170,58 +225,171 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
     setActiveSideTab('geocercas');
   };
 
-  // Filter agents based on hierarchical access control
-  const accessibleAgents = agents.filter(ag => {
-    // Director General sees all
-    if (currentUser.role === 'DIRECTOR_GENERAL') {
+  const safeAgents = Array.isArray(agents) ? agents.filter((ag) => Boolean(ag?.user?.id)) : [];
+  const safeAlerts = Array.isArray(alerts) ? alerts : [];
+
+  // Filter agents based on hierarchical access control (respetando simulación de perfil XBRIONES)
+  const isFullFleetAccess =
+    (isSuperAdmin && !isImpersonating) || currentUser?.role === 'DIRECTOR_GENERAL';
+  const accessibleAgents = safeAgents.filter(ag => {
+    // Super Admin / Director General sees all fleet users
+    if (isFullFleetAccess) {
       return true;
     }
-    // Supervisor sees only their subordinates
-    if (currentUser.role === 'SUPERVISOR_REGIONAL') {
-      return ag.user.supervisorId === currentUser.id;
+    // Supervisor sees themselves + subordinates
+    if (currentUser?.role === 'SUPERVISOR_REGIONAL') {
+      const supKey = normalizeFleetUserKey(currentUser.id);
+      return (
+        ag.user.supervisorId === currentUser.id ||
+        normalizeFleetUserKey(ag.user.supervisorId) === supKey ||
+        normalizeFleetUserKey(ag.user.id) === supKey
+      );
     }
     // Agents see only themselves
-    return ag.user.id === currentUser.id;
+    return (
+      ag.user.id === currentUser?.id ||
+      normalizeFleetUserKey(ag.user.id) === normalizeFleetUserKey(currentUser?.id)
+    );
   });
 
   // Secondary filters (Zone, Role, Search)
   const filteredAgents = accessibleAgents.filter(ag => {
-    const matchesZone = selectedZoneFilter === 'TODAS' || ag.user.zone.includes(selectedZoneFilter);
-    const matchesRole = selectedRoleFilter === 'TODOS' || ag.user.role === selectedRoleFilter;
-    const matchesSearch = 
-      ag.user.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      ag.user.assignedVehicle?.toLowerCase().includes(searchQuery.toLowerCase());
+    const zoneText = ag.user?.zone || '';
+    const matchesZone = selectedZoneFilter === 'TODAS' || zoneText.includes(selectedZoneFilter);
+    const matchesRole = selectedRoleFilter === 'TODOS' || ag.user?.role === selectedRoleFilter;
+    const q = searchQuery.toLowerCase();
+    const matchesSearch =
+      (ag.user?.name || '').toLowerCase().includes(q) ||
+      (ag.user?.assignedVehicle || '').toLowerCase().includes(q);
     return matchesZone && matchesRole && matchesSearch;
   });
 
-  // Currently focused agent
-  const currentAgent = agents.find(ag => ag.user.id === selectedAgentId) || filteredAgents[0] || agents[0];
+  const standbyAgent = useMemo(
+    () => createStandbyAgentForUser(currentUser),
+    [currentUser]
+  );
 
-  // Global KPIs calculation
-  const totalSubordinates = accessibleAgents.length;
-  const activeSubordinates = accessibleAgents.filter(ag => ag.currentStatus !== 'inactivo').length;
-  
+  // Currently focused agent (standby operativo limpio cuando inicia desde 0)
+  const currentAgent =
+    safeAgents.find((ag) => ag.user.id === selectedAgentId) ||
+    filteredAgents[0] ||
+    safeAgents[0] ||
+    standbyAgent;
+
+  // Global KPIs calculation — alimentados 100% desde la fuente única `liveFleetByUser`
+  const fleetKeysInScope = useMemo(() => {
+    const keys = new Set<string>();
+    accessibleAgents.forEach((ag) => {
+      const k = normalizeFleetUserKey(ag.user.id || (ag.user.email || '').split('@')[0]);
+      if (k) keys.add(k);
+    });
+    if (isFullFleetAccess) {
+      Object.keys(liveFleetByUser || {}).forEach((k) => keys.add(k));
+    }
+    return Array.from(keys);
+  }, [accessibleAgents, isFullFleetAccess, liveFleetByUser]);
+
+  const totalSubordinates = Math.max(
+    fleetKeysInScope.length,
+    isFullFleetAccess ? (managedUsers?.length || 0) : accessibleAgents.length
+  );
+  const liveActiveInScope = fleetKeysInScope.filter((uKey) =>
+    resolveUnifiedFleetTelemetry(liveFleetByUser[uKey]).isLive
+  ).length;
+  const enRutaLiveCount = fleetKeysInScope.filter((uKey) => {
+    const unified = resolveUnifiedFleetTelemetry(liveFleetByUser[uKey]);
+    return unified.isLive && unified.status === 'EN_RUTA';
+  }).length;
+  const activeSubordinates = liveActiveInScope;
+
   let totalPlannedVisits = 0;
   let totalCompletedVisits = 0;
   let totalKmAll = 0;
   let totalSalesAll = 0;
+  const accountedUsersForKm = new Set<string>();
 
-  accessibleAgents.forEach(ag => {
-    totalKmAll += ag.todayKm;
-    ag.visits.forEach(v => {
+  accessibleAgents.forEach((ag) => {
+    const uKey = normalizeFleetUserKey(ag.user.id || (ag.user.email || '').split('@')[0]);
+    const dbPts = uKey ? dbRouteHistoryByUser[uKey] || [] : [];
+    const dbKm = dbPts.length >= 2 ? calculateRouteDistanceKmFromPoints(dbPts) : 0;
+    const agentKm = Math.max(Number(ag.todayKm) || 0, dbKm);
+    totalKmAll += agentKm;
+    if (uKey) accountedUsersForKm.add(uKey);
+    (ag.visits || []).forEach((v) => {
       totalPlannedVisits++;
       if (v.status === 'completada') {
         totalCompletedVisits++;
-        totalSalesAll += v.orderAmount || 0;
+        totalSalesAll += Number(v.orderAmount) || 0;
       }
     });
   });
 
-  const globalCompliance = totalPlannedVisits > 0 
-    ? Math.round((totalCompletedVisits / totalPlannedVisits) * 100) 
-    : 0;
+  // Sumar también recorridos históricos en BD de usuarios en el alcance jerárquico que no estén en accessibleAgents
+  if (isFullFleetAccess) {
+    for (const [uKey, pts] of Object.entries(dbRouteHistoryByUser || {})) {
+      if (accountedUsersForKm.has(uKey)) continue;
+      if (Array.isArray(pts) && pts.length >= 2) {
+        totalKmAll += calculateRouteDistanceKmFromPoints(pts);
+      }
+    }
+  }
 
-  const unresolvedAlerts = alerts.filter(a => !a.resolved);
+  if (
+    isFullFleetAccess &&
+    (liveLocationsSummary?.totalKm || 0) > totalKmAll
+  ) {
+    totalKmAll = liveLocationsSummary.totalKm;
+  }
+
+  // Visitas reales persistidas en BD (respetando jerarquía, simulación y fecha seleccionada)
+  const scopedPersistedVisits = useMemo(() => {
+    const allVisits = Array.isArray(persistedVisits) ? persistedVisits : [];
+    if (isFullFleetAccess) {
+      if (selectedHierarchyUsername) {
+        const focusKey = selectedHierarchyUsername.trim().toLowerCase();
+        const filtered = allVisits.filter(
+          (v) =>
+            v.usuario.trim().toLowerCase() === focusKey ||
+            (v.codigoSupervisor || '').trim().toLowerCase() === focusKey
+        );
+        return filtered.length > 0 ? filtered : allVisits;
+      }
+      return allVisits;
+    }
+    const allowedKeys = new Set<string>(
+      accessibleAgents.map((ag) =>
+        (ag.user.id || '').replace(/^live-/, '').replace(/^syspro-/, '').trim().toLowerCase()
+      )
+    );
+    const selfKey = (latinaSession?.usuario || '').trim().toLowerCase();
+    if (selfKey) allowedKeys.add(selfKey);
+    return allVisits.filter((v) => allowedKeys.has(v.usuario.trim().toLowerCase()));
+  }, [persistedVisits, isFullFleetAccess, selectedHierarchyUsername, accessibleAgents, latinaSession?.usuario]);
+
+  const complianceKpi = useMemo(
+    () =>
+      computeVisitComplianceKpi(
+        scopedPersistedVisits,
+        Math.max(totalPlannedVisits, scopedPersistedVisits.length)
+      ),
+    [scopedPersistedVisits, totalPlannedVisits]
+  );
+
+  const effectiveCompletedVisits = Math.max(
+    Number(totalCompletedVisits) || 0,
+    Number(complianceKpi.completedCount) || 0
+  );
+  const effectivePlannedVisits = Math.max(
+    Number(totalPlannedVisits) || 0,
+    Number(complianceKpi.targetCount) || 0,
+    effectiveCompletedVisits
+  );
+  const globalCompliance =
+    effectivePlannedVisits > 0
+      ? Math.min(100, Math.round((effectiveCompletedVisits / effectivePlannedVisits) * 100))
+      : 0;
+
+  const unresolvedAlerts = safeAlerts.filter(a => !a.resolved);
 
   return (
     <div className="geo-workspace-shell w-full max-w-full flex-1 min-h-[calc(100dvh-118px)] flex flex-col gap-3">
@@ -239,7 +407,7 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Supervisión en tiempo real • Alcance:{' '}
                 <strong className="text-slate-800 dark:text-slate-200">
-                  {currentUser.role === 'DIRECTOR_GENERAL' ? 'Supervisión Nacional Completa' : `Jurisdicción ${currentUser.zone}`}
+                  {isFullFleetAccess ? 'Supervisión Nacional Completa' : `Jurisdicción ${currentUser.zone}`}
                 </strong>
               </p>
             </div>
@@ -278,11 +446,11 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
             <Users className="w-4 h-4 text-amber-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="geo-kpi-value font-black text-slate-900 dark:text-white tabular-nums">{activeSubordinates}</span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">/ {totalSubordinates} activos</span>
+            <span data-testid="kpi-equipo-en-ruta" className="geo-kpi-value font-black text-slate-900 dark:text-white tabular-nums">{activeSubordinates}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">/ {totalSubordinates} equipo</span>
           </div>
           <div className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-            ● GPS en transmisión directa
+            ● {enRutaLiveCount > 0 ? `${enRutaLiveCount} en ruta · GPS en vivo` : 'GPS en transmisión directa'}
           </div>
         </div>
 
@@ -292,8 +460,8 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
             <CheckCircle2 className="w-4 h-4 text-emerald-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="geo-kpi-value font-black text-emerald-600 dark:text-emerald-400 tabular-nums">{globalCompliance}%</span>
-            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">({totalCompletedVisits}/{totalPlannedVisits})</span>
+            <span data-testid="kpi-cumplimiento-visitas" className="geo-kpi-value font-black text-emerald-600 dark:text-emerald-400 tabular-nums">{globalCompliance}%</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">({effectiveCompletedVisits}/{effectivePlannedVisits})</span>
           </div>
           <div className="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full mt-2 overflow-hidden">
             <div className="bg-emerald-500 h-full rounded-full transition-all" style={{ width: `${globalCompliance}%` }} />
@@ -302,15 +470,15 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
 
         <div className="geo-fluid-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl shadow-xs transition-colors">
           <div className="flex items-center justify-between text-slate-500 dark:text-slate-400 text-xs font-semibold">
-            <span>Km Totales Flota</span>
+            <span>Km Totales Ruta</span>
             <TrendingUp className="w-4 h-4 text-sky-500" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="geo-kpi-value font-black text-sky-600 dark:text-sky-400 tabular-nums">{totalKmAll.toFixed(1)}</span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">km hoy</span>
+            <span data-testid="kpi-km-totales-ruta" className="geo-kpi-value font-black text-sky-600 dark:text-sky-400 tabular-nums">{totalKmAll.toFixed(1)}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400">km {selectedRouteDate}</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            Trazado continuo calle a calle
+            Recorrido GPS real en base de datos
           </div>
         </div>
 
@@ -347,7 +515,11 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
       </div>
 
       {/* Main Split Layout: Adaptive Multi-Device Grid */}
-      <div className="geo-main-split-grid flex-1 w-full h-full min-h-[540px]">
+      <div
+        className={`geo-main-split-grid ${
+          showVitalControlHud ? '' : 'geo-main-split-grid--no-hud'
+        } flex-1 w-full h-full min-h-[540px]`}
+      >
         {/* Column 1: Interactive Google Maps & Telemetry HUD */}
         <div
           className={`w-full h-full min-h-[520px] flex flex-col ${
@@ -363,19 +535,29 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                   Cartografía Google Maps: {currentAgent.user.name}
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono tabular-nums">
-                  {currentAgent.currentLocation.lat.toFixed(4)}, {currentAgent.currentLocation.lng.toFixed(4)}
+                  {Number(currentAgent?.currentLocation?.lat ?? -2.1709).toFixed(4)}, {Number(currentAgent?.currentLocation?.lng ?? -79.9224).toFixed(4)}
                 </span>
               </div>
 
-              {/* Drawing Toolbar Controls */}
-              <div className="flex items-center gap-1.5">
+              {/* Drawing Toolbar Controls + Tablet Portrait Drawer Trigger */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="tablet-side-drawer-toggle-btn"
+                  onClick={() => setIsTabletSideDrawerOpen((prev) => !prev)}
+                  className="hidden md:inline-flex lg:hidden px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold items-center gap-1.5 transition-all cursor-pointer"
+                  title="Abrir panel lateral de Equipo, Zonas, Alertas y Rutero"
+                >
+                  <Users className="w-3.5 h-3.5 text-amber-500" />
+                  <span>{isTabletSideDrawerOpen ? 'Ocultar Equipo' : 'Panel Equipo / Rutero'}</span>
+                </button>
                 {!isDrawingMode ? (
                   <button
                     onClick={() => {
                       setIsDrawingMode(true);
                       setDrawingVertices([]);
                     }}
-                    className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 dark:hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
+                    className="geo-btn-compact px-2.5 py-1 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/10 dark:hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/40 rounded-lg text-xs font-semibold flex items-center gap-1 transition-all cursor-pointer"
                     title="Dibujar polígono de geocerca en el mapa para zona de ventas"
                   >
                     <PenTool className="w-3.5 h-3.5" />
@@ -423,29 +605,37 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                 mobileBottomMode === 'mapa' ? 'geo-map-surface-mobile-full' : ''
               }`}
             >
-              <MapTracker
-                selectedAgent={currentAgent}
-                allAgents={accessibleAgents}
-                onSelectAgent={onSelectAgent}
-                onOpenRegisterVisitModal={onOpenRegisterVisitModal}
-                activeAlerts={alerts}
-                customGeofences={customGeofences}
-                isDrawingGeofence={isDrawingMode}
-                drawingPoints={drawingVertices}
-                onMapClick={handleMapClick}
-                externalAutoFollowEnabled={isAutoFollowEnabled}
-                onExternalAutoFollowChange={setIsAutoFollowEnabled}
-                externalIsPlayingRoute={isPlayingRoute}
-                onExternalPlayingRouteChange={setIsPlayingRoute}
-                onTelemetrySnapshotChange={setTelemetrySnapshot}
-              />
+              <GlobalErrorBoundary compact scopeName="Mapa de Google Maps">
+                <MapTracker
+                  selectedAgent={currentAgent}
+                  allAgents={accessibleAgents}
+                  isViewAllMode={isViewAllFleetMode}
+                  onResetViewAll={onResetViewAllFleet}
+                  onSelectAgent={onSelectAgent}
+                  onOpenRegisterVisitModal={onOpenRegisterVisitModal}
+                  activeAlerts={alerts}
+                  customGeofences={customGeofences}
+                  isDrawingGeofence={isDrawingMode}
+                  drawingPoints={drawingVertices}
+                  onMapClick={handleMapClick}
+                  externalAutoFollowEnabled={isAutoFollowEnabled}
+                  onExternalAutoFollowChange={setIsAutoFollowEnabled}
+                  externalIsPlayingRoute={isPlayingRoute}
+                  onExternalPlayingRouteChange={setIsPlayingRoute}
+                  onTelemetrySnapshotChange={setTelemetrySnapshot}
+                />
+              </GlobalErrorBoundary>
             </div>
 
             {/* Breadcrumb Info Bar */}
             <div className="mt-2.5 px-2 flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2 shrink-0">
               <div className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                <span className="tabular-nums">{currentAgent.routeHistory.length + 1} puntos registrados en recorrido continuo</span>
+                <span className="tabular-nums">
+                  {isViewAllFleetMode
+                    ? `${Object.keys(liveFleetByUser || {}).length} usuarios con reporte GPS en vista global`
+                    : `${currentAgent.routeHistory.length} puntos registrados en recorrido continuo`}
+                </span>
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
                 {customGeofences.filter(g => g.active).length} geocercas de protección activas
@@ -454,69 +644,160 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
           </div>
         </div>
 
-        {/* Column 2: Subordinates List, Alerts, Geofences and Visits */}
+        {/* Column 2: Subordinates List, Alerts, Geofences and Visits (Collapsible Drawer on Tablet Portrait md..lg; inline on mobile & lg+) */}
         <div
-          className={`w-full h-full min-h-[520px] flex flex-col ${
-            mobileBottomMode === 'mapa' ? 'hidden md:flex' : 'flex'
-          }`}
+          className={`w-full min-w-0 max-w-full overflow-hidden h-full min-h-[520px] flex-col ${
+            mobileBottomMode === 'mapa' ? 'hidden' : 'flex'
+          } ${isTabletSideDrawerOpen ? 'md:fixed md:inset-y-0 md:right-0 md:z-40 md:w-[420px] md:max-w-[90vw] md:shadow-2xl lg:static lg:inset-auto lg:z-auto lg:w-full lg:max-w-none lg:shadow-none' : 'md:hidden lg:flex'}`}
         >
-          <div className="geo-fluid-card bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex-1 min-h-[520px] transition-colors">
+          <div className="geo-fluid-card min-w-0 max-w-full overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 md:rounded-none lg:rounded-2xl rounded-2xl p-3 sm:p-4 shadow-sm flex-1 min-h-[520px] transition-colors">
+            {/* Cabecera exclusiva de cierre cuando actúa como Drawer lateral colapsable en Tablet Portrait */}
+            {isTabletSideDrawerOpen && (
+              <div className="hidden md:flex lg:hidden items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-amber-500" />
+                  <span>Panel Operativo — Equipo y Rutero</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsTabletSideDrawerOpen(false)}
+                  aria-label="Cerrar panel lateral de equipo"
+                  className="geo-btn-compact p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
             {/* Tabs Selector */}
-            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 mb-3">
+            <div
+              data-testid="dashboard-side-tabs"
+              className="grid grid-cols-4 gap-1 p-1 w-full min-w-0 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 mb-3"
+            >
               <button
+                type="button"
+                data-testid="side-tab-agentes"
                 onClick={() => setActiveSideTab('agentes')}
-                className={`py-1.5 px-1.5 text-[11px] font-bold rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                className={`min-w-0 w-full flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 py-1.5 text-[10px] sm:text-[11px] leading-tight font-bold rounded-lg transition-colors overflow-hidden cursor-pointer ${
                   activeSideTab === 'agentes'
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>Equipo</span>
+                <span className="truncate max-w-full">Equipo</span>
               </button>
               <button
+                type="button"
+                data-testid="side-tab-geocercas"
                 onClick={() => setActiveSideTab('geocercas')}
-                className={`py-1.5 px-1.5 text-[11px] font-bold rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                className={`min-w-0 w-full flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 py-1.5 text-[10px] sm:text-[11px] leading-tight font-bold rounded-lg transition-colors overflow-hidden cursor-pointer ${
                   activeSideTab === 'geocercas'
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>Zonas</span>
+                <span className="truncate max-w-full">Zonas</span>
               </button>
               <button
+                type="button"
+                data-testid="side-tab-alertas"
                 onClick={() => setActiveSideTab('alertas')}
-                className={`py-1.5 px-1.5 text-[11px] font-bold rounded-lg transition-colors flex items-center justify-center gap-1 relative whitespace-nowrap cursor-pointer ${
+                className={`min-w-0 w-full flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 py-1.5 text-[10px] sm:text-[11px] leading-tight font-bold rounded-lg transition-colors relative overflow-hidden cursor-pointer ${
                   activeSideTab === 'alertas'
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>Alertas</span>
+                <span className="truncate max-w-full">Alertas</span>
                 {unresolvedAlerts.length > 0 && (
-                  <span className="px-1 bg-red-600 text-[9px] text-white rounded-full font-black">
+                  <span className="absolute top-0.5 right-1 sm:static px-1 bg-red-600 text-[9px] text-white rounded-full font-black leading-tight">
                     {unresolvedAlerts.length}
                   </span>
                 )}
               </button>
               <button
+                type="button"
+                data-testid="side-tab-visitas"
                 onClick={() => setActiveSideTab('visitas')}
-                className={`py-1.5 px-1.5 text-[11px] font-bold rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
+                className={`min-w-0 w-full flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1 px-1 py-1.5 text-[10px] sm:text-[11px] leading-tight font-bold rounded-lg transition-colors overflow-hidden cursor-pointer ${
                   activeSideTab === 'visitas'
                     ? 'bg-amber-500 text-slate-950 shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5 shrink-0" />
-                <span>Rutero</span>
+                <span className="truncate max-w-full">Rutero</span>
               </button>
             </div>
 
-            {/* TAB 1: AGENTS LIST */}
+            {/* TAB 1: EQUIPO (Árbol Jerárquico Real 4 Niveles + Flota GPS en Vivo) */}
             {activeSideTab === 'agentes' && (
-              <div className="flex-1 flex flex-col min-h-0">
+              <div className="flex-1 flex flex-col min-h-0 min-w-0">
+                {/* Sub-selector: Jerarquía Comercial vs Flota GPS en Vivo */}
+                <div className="grid grid-cols-2 gap-1 p-1 w-full min-w-0 bg-slate-100 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 mb-2.5">
+                  <button
+                    type="button"
+                    data-testid="team-subtab-hierarchy"
+                    onClick={() => setTeamSubView('jerarquia')}
+                    className={`min-w-0 w-full py-1.5 px-2 text-[11px] leading-tight font-bold rounded-lg text-center truncate transition-colors cursor-pointer ${
+                      teamSubView === 'jerarquia'
+                        ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Jerarquía ({managedUsers?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="team-subtab-fleet"
+                    onClick={() => setTeamSubView('flota')}
+                    className={`min-w-0 w-full py-1.5 px-2 text-[11px] leading-tight font-bold rounded-lg text-center truncate transition-colors cursor-pointer ${
+                      teamSubView === 'flota'
+                        ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Flota GPS ({filteredAgents.length})
+                  </button>
+                </div>
+
+                {teamSubView === 'jerarquia' ? (
+                  <div className="flex-1 overflow-y-auto pr-1 pb-24 md:pb-2 min-w-0">
+                    <GlobalErrorBoundary compact scopeName="Panel de Equipo y Jerarquía">
+                      <CommercialHierarchyTreePanel
+                        users={managedUsers || []}
+                        liveLocations={liveLocations || []}
+                        selectedBranchUsername={selectedHierarchyUsername}
+                        canSyncSyspro={isSuperAdmin}
+                        onOpenUsersDirectory={openUserAccessModal}
+                        onSelectNode={(node) => {
+                          if (onSelectHierarchyNode) {
+                            onSelectHierarchyNode(node);
+                          }
+                          if (node) {
+                            const uKey = String(node.usuario || '').trim().toLowerCase();
+                            const nName = String(node.nombreCompleto || '').trim().toLowerCase();
+                            const match = safeAgents.find((ag) => {
+                              const agId = String(ag?.user?.id || '').trim().toLowerCase();
+                              const agName = String(ag?.user?.name || '').trim().toLowerCase();
+                              return (
+                                (uKey && (agId === uKey || agId === `live-${uKey}` || agId === `syspro-${uKey}`)) ||
+                                (nName && agName === nName)
+                              );
+                            });
+                            if (match) onSelectAgent(match.user.id);
+                            if (uKey) {
+                              void fetchUserRouteHistory(uKey, selectedRouteDate);
+                            }
+                          }
+                        }}
+                      />
+                    </GlobalErrorBoundary>
+                  </div>
+                ) : (
+                  <>
                 {/* Search & Role Filters */}
                 <div className="space-y-2 mb-3">
                   <div className="relative">
@@ -565,16 +846,40 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                 </div>
 
                 {/* Subordinates List Scrollable */}
-                <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-24 md:pb-2 min-w-0">
+                  {filteredAgents.length === 0 && (
+                    <div className="text-center py-8 px-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                      Sin unidades transmitiendo GPS en este filtro. Cuando un usuario inicie sesión, aparecerá aquí en tiempo real.
+                    </div>
+                  )}
                   {filteredAgents.map((ag) => {
-                    const isSelected = ag.user.id === currentAgent.user.id;
+                    const isSelected = !isViewAllFleetMode && ag.user.id === currentAgent.user.id;
                     const completed = ag.visits.filter(v => v.status === 'completada').length;
                     const total = ag.visits.length;
                     const isTruck = ag.user.role === 'TRANSPORTISTA';
+                    const uKey = normalizeFleetUserKey(ag.user.id || (ag.user.email || '').split('@')[0]);
+                    const liveMatch = uKey ? liveFleetByUser[uKey] : undefined;
+                    const unified = resolveUnifiedFleetTelemetry(liveMatch);
+                    const userMatch = (managedUsers || []).find(
+                      (u) => normalizeFleetUserKey(u.usuario) === uKey
+                    );
+                    const cardDeviceType = liveMatch?.tipoDispositivo ?? userMatch?.deviceType ?? null;
+                    const cardDeviceLabel = liveMatch?.dispositivo ?? userMatch?.deviceLabel ?? null;
+                    const cardBattery = liveMatch
+                      ? unified.battery
+                      : userMatch && userMatch.batteryLevel !== undefined
+                      ? userMatch.batteryLevel
+                      : null;
+                    const cardCharging = liveMatch
+                      ? unified.isCharging
+                      : userMatch?.batteryCharging ?? null;
+                    const cardNetType = liveMatch?.tipoRed ?? userMatch?.networkType ?? null;
+                    const cardNetDetail = liveMatch?.detalleRed ?? userMatch?.networkDetail ?? null;
 
                     return (
                       <div
                         key={ag.user.id}
+                        data-testid={`fleet-agent-card-${ag.user.id}`}
                         onClick={() => onSelectAgent(ag.user.id)}
                         className={`p-3 rounded-xl border cursor-pointer transition-all ${
                           isSelected
@@ -583,33 +888,52 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <div className="relative">
-                              <img
-                                src={ag.user.avatar}
-                                alt={ag.user.name}
-                                className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
-                              />
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="relative shrink-0">
+                              {ag.user.avatar ? (
+                                <img
+                                  src={ag.user.avatar}
+                                  alt={ag.user.name}
+                                  className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                                />
+                              ) : (
+                                <div className="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs flex items-center justify-center border border-amber-400">
+                                  {ag.user.name
+                                    .split(' ')
+                                    .filter(Boolean)
+                                    .slice(0, 2)
+                                    .map((p) => p[0])
+                                    .join('')
+                                    .toUpperCase()}
+                                </div>
+                              )}
                               <span className={`absolute -bottom-1 -right-1 w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
-                                ag.currentStatus === 'inactivo' ? 'bg-slate-400' : 'bg-emerald-500'
+                                unified.isLive ? 'bg-emerald-500' : 'bg-slate-400'
                               }`} />
                             </div>
-                            <div>
-                              <div className="flex items-center gap-1.5">
-                                <h4 className="text-xs font-bold text-slate-900 dark:text-white">{ag.user.name}</h4>
-                                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold uppercase bg-amber-100 dark:bg-slate-800 text-amber-800 dark:text-amber-400">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">{ag.user.name}</h4>
+                                <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase shrink-0 ${
+                                  unified.isLive
+                                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                    : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                }`}>
+                                  {unified.statusLabel}
+                                </span>
+                                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold uppercase bg-amber-100 dark:bg-slate-800 text-amber-800 dark:text-amber-400 shrink-0">
                                   {isTruck ? 'Transportista' : 'Ventas'}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {ag.user.assignedVehicle || 'Vehículo asignado'}
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {ag.user.assignedVehicle || 'Vehículo asignado'} · {liveMatch ? unified.reportAgeLabel : 'Sin reporte GPS'}
                               </p>
                             </div>
                           </div>
 
-                          <div className="text-right tabular-nums">
+                          <div className="text-right tabular-nums shrink-0">
                             <span className="text-xs font-mono font-bold text-slate-900 dark:text-white block">
-                              {Math.round(ag.speed)} km/h
+                              {unified.speedKmh} km/h
                             </span>
                             <span className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
                               {ag.todayKm} km hoy
@@ -617,11 +941,31 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                           </div>
                         </div>
 
+                        {/* Dispositivo, Batería y Red en Tiempo Real */}
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <DeviceTypeBadge
+                            compact
+                            tipoDispositivo={cardDeviceType}
+                            dispositivo={cardDeviceLabel}
+                          />
+                          <BatteryStatusBadge
+                            compact
+                            bateria={cardBattery}
+                            cargando={cardCharging}
+                            tipoDispositivo={cardDeviceType}
+                            dispositivo={cardDeviceLabel}
+                          />
+                          <NetworkStatusBadge
+                            compact
+                            tipoRed={cardNetType}
+                            detalleRed={cardNetDetail}
+                          />
+                        </div>
+
                         {/* Progress and status footer */}
-                        <div className="mt-2.5 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between text-[11px]">
+                        <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between text-[11px]">
                           <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 tabular-nums">
                             <span>Visitas: <strong className="text-emerald-600 dark:text-emerald-400">{completed}/{total}</strong></span>
-                            <span>• Batería: <strong className="text-slate-700 dark:text-slate-300">{ag.battery}%</strong></span>
                           </div>
                           <button
                             onClick={(e) => {
@@ -638,6 +982,8 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                     );
                   })}
                 </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -666,7 +1012,7 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                 </div>
 
                 {/* Geofences list */}
-                <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-24 md:pb-2 min-w-0">
                   {customGeofences.length === 0 ? (
                     <div className="text-center py-10 text-xs text-slate-500">
                       No hay geocercas configuradas. Usa el botón "Dibujar Geocerca" en el mapa.
@@ -755,7 +1101,7 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                   </span>
                 </div>
 
-                <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+                <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-24 md:pb-2 min-w-0">
                   {alerts.length === 0 ? (
                     <div className="text-center py-10 text-xs text-slate-500">
                       No se han reportado actividades sospechosas.
@@ -825,7 +1171,45 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
               const remaining9hMin = currentAgent.shiftStartTimestamp ? getRemainingMinutesTo9Hours(currentAgent.shiftStartTimestamp) : 540;
 
               return (
-                <div className="flex-1 flex flex-col min-h-0">
+                <div className="flex-1 flex flex-col min-h-0 min-w-0">
+                  {/* Selector compacto: Rutero Semanal (Lun-Sáb) vs Bitácora del Día */}
+                  <div className="mb-2.5 grid grid-cols-2 gap-1 p-1 w-full min-w-0 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      data-testid="rutero-subtab-semanal"
+                      onClick={() => setRuteroSubTab('semanal')}
+                      className={`min-w-0 w-full px-2 py-2 rounded-lg text-[11px] leading-tight font-bold text-center truncate transition-colors cursor-pointer ${
+                        ruteroSubTab === 'semanal'
+                          ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Rutero Semanal (Lun–Sáb)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="rutero-subtab-bitacora"
+                      onClick={() => setRuteroSubTab('bitacora')}
+                      className={`min-w-0 w-full px-2 py-2 rounded-lg text-[11px] leading-tight font-bold text-center truncate transition-colors cursor-pointer ${
+                        ruteroSubTab === 'bitacora'
+                          ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Bitácora del Día ({scopedPersistedVisits.length})
+                    </button>
+                  </div>
+
+                  {ruteroSubTab === 'semanal' ? (
+                    <div className="flex-1 overflow-y-auto pr-0.5 pb-24 md:pb-2 min-w-0">
+                      <WeeklyRuteroPanel
+                        clientPortfolio={clientPortfolio}
+                        onRegisterVisitFromRutero={onRegisterVisitFromRutero}
+                        refreshSignal={ruteroRefreshSignal}
+                      />
+                    </div>
+                  ) : (
+                    <>
                   {/* Rutero Header & Duration Banner */}
                   <div className="mb-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 space-y-2">
                     <div className="flex items-center justify-between">
@@ -884,9 +1268,57 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                     </div>
                   </div>
 
+                  {/* Bitácora Real de Visitas del Día (Base de datos + Exportación CSV/Excel) */}
+                  <div className="mb-2.5">
+                    <DailyVisitsBitacoraPanel
+                      visits={scopedPersistedVisits}
+                      selectedDate={selectedRouteDate}
+                      scopeLabel={
+                        selectedHierarchyUsername ||
+                        (currentUser?.role === 'DIRECTOR_GENERAL' || isSuperAdmin
+                          ? 'Consolidado Nacional'
+                          : currentAgent.user.name)
+                      }
+                      isLoading={isLoadingPersistedVisits}
+                      offlinePendingCount={offlineQueueCounts.total}
+                      isFlushingOfflineQueue={isFlushingOfflineQueue}
+                      onFlushOfflineQueue={() => void flushOfflineQueueNow()}
+                      onRefresh={() => void refreshPersistedVisits(selectedRouteDate)}
+                      onOpenRegisterVisit={onOpenRegisterVisitModal}
+                      onFocusVisit={(pv) => {
+                        const uKey = pv.usuario.trim().toLowerCase();
+                        const match = safeAgents.find((ag) => {
+                          const agId = ag.user.id.trim().toLowerCase();
+                          return agId === uKey || agId === `live-${uKey}` || agId === `syspro-${uKey}`;
+                        });
+                        if (match) onSelectAgent(match.user.id);
+                        if (uKey) void fetchUserRouteHistory(uKey, selectedRouteDate);
+                      }}
+                    />
+                  </div>
+
                   {/* Sequential Timeline of Stops and Travel Duration */}
-                  <div className="flex-1 overflow-y-auto space-y-2 pr-1">
-                    {currentAgent.visits.map((vis, idx) => {
+                  <div className="flex-1 overflow-y-auto space-y-2 pr-1 pb-24 md:pb-2 min-w-0">
+                    {currentAgent.visits.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 p-6 text-center space-y-3">
+                        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Sin visitas registradas hoy
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Los registros de campo aparecerán aquí en tiempo real en cuanto inicie la operación.
+                        </p>
+                        {onOpenRegisterVisitModal && (
+                          <button
+                            type="button"
+                            onClick={onOpenRegisterVisitModal}
+                            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Registrar primera visita</span>
+                          </button>
+                        )}
+                      </div>
+                    ) : currentAgent.visits.map((vis, idx) => {
                       const isComplete = vis.status === 'completada';
                       const isInVisit = vis.status === 'en_visita';
 
@@ -995,53 +1427,68 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                       );
                     })}
                   </div>
+                    </>
+                  )}
                 </div>
               );
             })()}
           </div>
         </div>
 
-        {/* Apartado Independiente en la Parte Superior Derecha: HUD de Control Vital en Vivo */}
-        <div
-          className={`geo-ultrawide-third-panel min-h-[520px] ${
-            mobileBottomMode === 'mapa' ? 'hidden md:flex' : 'flex'
-          }`}
-        >
-          <LiveVitalControlHudPanel
-            selectedAgent={currentAgent}
-            allAgents={accessibleAgents}
-            onSelectAgent={onSelectAgent}
-            telemetrySnapshot={telemetrySnapshot}
-            isAutoFollowEnabled={isAutoFollowEnabled}
-            onToggleAutoFollow={() => setIsAutoFollowEnabled((prev) => !prev)}
-            isPlayingRoute={isPlayingRoute}
-            onTogglePlaybackRoute={() => setIsPlayingRoute((prev) => !prev)}
-            selectedDateFilter={selectedDateFilter}
-            onChangeDateFilter={setSelectedDateFilter}
-            totalFraudAlertsForAgent={
-              gpsFraudAlerts.filter((a) => a.executiveId === currentAgent.user.id).length +
-              currentAgent.visits.filter((v) => v.hasFraudAlert).length
-            }
-          />
-        </div>
+        {/* Apartado Independiente en la Parte Superior Derecha: HUD de Control Vital en Vivo (solo roles superiores a Ejecutivos de Ventas) */}
+        {showVitalControlHud && (
+          <div
+            data-testid="vital-control-hud-panel"
+            className={`geo-ultrawide-third-panel min-h-[520px] ${
+              mobileBottomMode === 'mapa' ? 'hidden md:flex' : 'flex'
+            }`}
+          >
+            <LiveVitalControlHudPanel
+              selectedAgent={currentAgent}
+              allAgents={accessibleAgents}
+              onSelectAgent={onSelectAgent}
+              telemetrySnapshot={telemetrySnapshot}
+              isAutoFollowEnabled={isAutoFollowEnabled}
+              onToggleAutoFollow={() => setIsAutoFollowEnabled((prev) => !prev)}
+              isPlayingRoute={isPlayingRoute}
+              onTogglePlaybackRoute={() => setIsPlayingRoute((prev) => !prev)}
+              selectedDateFilter={selectedRouteDate}
+              onChangeDateFilter={setSelectedRouteDate}
+              totalFraudAlertsForAgent={
+                gpsFraudAlerts.filter((a) => a.executiveId === currentAgent.user.id).length +
+                currentAgent.visits.filter((v) => v.hasFraudAlert).length
+              }
+            />
+          </div>
+        )}
       </div>
 
-      {/* Barra de Pestañas Inferiores Rápidas para Smartphones (<= 767px) */}
+      {/* Backdrop para Drawer colapsable en Tablet Portrait (768px - 1023px) */}
+      {isTabletSideDrawerOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setIsTabletSideDrawerOpen(false)}
+          className="hidden md:block lg:hidden fixed inset-0 z-30 bg-slate-950/50"
+        />
+      )}
+
+      {/* Barra de Pestañas Inferiores Rápidas para Smartphones (<= 767px) con Safe Area iOS/Android y targets >= 44px */}
       <nav
         aria-label="Navegación rápida móvil"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 grid grid-cols-3 gap-1.5 shadow-xl"
+        data-testid="dashboard-mobile-bottom-nav"
+        className="md:hidden fixed bottom-0 left-0 right-0 w-full max-w-[100vw] overflow-hidden z-30 bg-white/[0.98] dark:bg-slate-950/[0.98] border-t border-slate-200 dark:border-slate-800 px-2 pt-1.5 geo-safe-bottom grid grid-cols-3 gap-1.5 shadow-xl"
       >
         <button
           type="button"
           onClick={() => setMobileBottomMode(mobileBottomMode === 'mapa' ? 'mixto' : 'mapa')}
-          className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
             mobileBottomMode === 'mapa'
               ? 'bg-amber-500 text-slate-950 shadow-xs'
               : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800'
           }`}
         >
           <MapPin className="w-4 h-4 shrink-0" />
-          <span className="truncate">Mapa en Vivo</span>
+          <span className="truncate">Mapa</span>
         </button>
 
         <button
@@ -1049,10 +1496,10 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
           onClick={() => {
             if (onOpenRegisterVisitModal) onOpenRegisterVisitModal();
           }}
-          className="py-2 px-2 rounded-xl text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center gap-1 shadow-xs"
+          className="min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-black bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center justify-center gap-1 shadow-xs cursor-pointer"
         >
           <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
-          <span className="truncate">Registrar Visita</span>
+          <span className="truncate">Visita</span>
         </button>
 
         <button
@@ -1061,181 +1508,173 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
             setMobileBottomMode('visitas');
             setActiveSideTab('visitas');
           }}
-          className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`min-h-[44px] py-2 px-1.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
             mobileBottomMode === 'visitas'
               ? 'bg-amber-500 text-slate-950 shadow-xs'
               : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800'
           }`}
         >
           <Clock className="w-4 h-4 shrink-0" />
-          <span className="truncate">Mis Visitas</span>
+          <span className="truncate">Visitas</span>
         </button>
       </nav>
 
-      {/* Modal: Save Drawn Geofence */}
-      {showSaveModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-xl max-h-[90dvh] p-5 shadow-2xl flex flex-col justify-between overflow-y-auto">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2">
-                <div className="p-2 bg-amber-50 dark:bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl border border-amber-200 dark:border-amber-500/40">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Guardar Nueva Geocerca</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">GEO LATINA • Delimitación Territorial</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowSaveModal(false)}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-lg font-bold p-1 cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveGeofenceSubmit} className="space-y-3 flex-1 flex flex-col justify-between mt-4">
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Nombre de la Geocerca / Área Comercial
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ej: Zona Norte - Alborada y Tarqui"
-                  value={newGeoName}
-                  onChange={(e) => setNewGeoName(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Jurisdicción / Zona
-                </label>
-                <select
-                  value={newGeoZone}
-                  onChange={(e) => setNewGeoZone(e.target.value)}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
-                >
-                  <option value="Zona Norte & Guayaquil Metropolitano">Zona Norte & Guayaquil Metropolitano</option>
-                  <option value="Zona Sur & Costa Austral">Zona Sur & Costa Austral</option>
-                  <option value="Zona Centro Mayorista">Zona Centro Mayorista</option>
-                  <option value="Corredor Logístico Nacional">Corredor Logístico Nacional</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Color del Perímetro en Mapa
-                </label>
-                <div className="flex items-center gap-2">
-                  {[
-                    { color: '#3b82f6', label: 'Azul' },
-                    { color: '#10b981', label: 'Verde' },
-                    { color: '#f59e0b', label: 'Ámbar' },
-                    { color: '#8b5cf6', label: 'Púrpura' },
-                    { color: '#ef4444', label: 'Rojo' },
-                  ].map((c) => (
-                    <button
-                      key={c.color}
-                      type="button"
-                      onClick={() => setNewGeoColor(c.color)}
-                      className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
-                        newGeoColor === c.color ? 'scale-110 border-slate-900 dark:border-white ring-2 ring-amber-400/50' : 'border-transparent opacity-70'
-                      }`}
-                      style={{ backgroundColor: c.color }}
-                      title={c.label}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 block mb-1">
-                  Asignar a Vendedores / Transportistas en Ruta
-                </label>
-                <div className="max-h-32 overflow-y-auto space-y-1.5 bg-slate-50 dark:bg-slate-950 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800">
-                  {accessibleAgents.map((ag) => {
-                    const isChecked = newGeoAgents.includes(ag.user.id);
-                    return (
-                      <label key={ag.user.id} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={(e) => {
-                            if (e.target.checked) {
-                              setNewGeoAgents(cur => [...cur, ag.user.id]);
-                            } else {
-                              setNewGeoAgents(cur => cur.filter(id => id !== ag.user.id));
-                            }
-                          }}
-                          className="rounded text-amber-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
-                        />
-                        <span>{ag.user.name} ({ag.user.role === 'TRANSPORTISTA' ? 'Transporte' : 'Ventas'})</span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="bg-slate-50 dark:bg-slate-950/60 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
-                <b>Vértices poligonales:</b> {drawingVertices.length} puntos capturados. El sistema supervisará automáticamente las coordenadas GPS y emitirá alarmas push inmediatas si cualquier agente asignado sale de los límites.
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowSaveModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs shadow-sm transition-all cursor-pointer"
-                >
-                  Guardar y Activar Geocerca
-                </button>
-              </div>
-            </form>
+      {/* Modal: Guardar Geocerca */}
+      <ModalShell
+        isOpen={showSaveModal}
+        onClose={() => setShowSaveModal(false)}
+        title="Guardar geocerca"
+        subtitle="Define el nombre y los ejecutivos asignados a esta zona"
+        maxWidthClass="max-w-lg"
+        icon={<ShieldCheck className="w-5 h-5 text-amber-600 dark:text-amber-400" />}
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSaveModal(false)}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              form="save-geofence-form"
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
+            >
+              Guardar geocerca
+            </button>
           </div>
-        </div>
-      )}
+        }
+      >
+        <form id="save-geofence-form" onSubmit={handleSaveGeofenceSubmit} className="space-y-4">
+          <div>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1">
+              Nombre de la zona *
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ej: Zona Norte - Alborada"
+              value={newGeoName}
+              onChange={(e) => setNewGeoName(e.target.value)}
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
 
-      {/* Modal: Supervisor Evidence Inspector (Photo/Video & Receipt) */}
-      {selectedEvidenceVisit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 dark:bg-black/85 backdrop-blur-md">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90dvh] p-5 shadow-2xl flex flex-col justify-between gap-4 overflow-y-auto">
-            <div className="flex items-start justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className={`p-2 rounded-xl border ${
-                  selectedEvidenceVisit.activityType === 'COBRANZA'
-                    ? 'bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 border-purple-200 dark:border-purple-800'
-                    : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800'
-                }`}>
-                  <Camera className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    Evidencia de Visita #{selectedEvidenceVisit.name}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {selectedEvidenceVisit.companyName} • {selectedEvidenceVisit.address}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setSelectedEvidenceVisit(null)}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-lg font-bold p-1 cursor-pointer"
-              >
-                ✕
-              </button>
+          <div>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1">
+              Región
+            </label>
+            <select
+              value={newGeoZone}
+              onChange={(e) => setNewGeoZone(e.target.value)}
+              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            >
+              <option value="Zona Norte & Guayaquil Metropolitano">
+                Zona Norte & Guayaquil Metropolitano
+              </option>
+              <option value="Zona Sur & Costa Austral">Zona Sur & Costa Austral</option>
+              <option value="Zona Centro Mayorista">Zona Centro Mayorista</option>
+              <option value="Corredor Logístico Nacional">Corredor Logístico Nacional</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1.5">
+              Color en el mapa
+            </label>
+            <div className="flex items-center gap-2.5">
+              {[
+                { color: '#3b82f6', label: 'Azul' },
+                { color: '#10b981', label: 'Verde' },
+                { color: '#f59e0b', label: 'Ámbar' },
+                { color: '#8b5cf6', label: 'Púrpura' },
+                { color: '#ef4444', label: 'Rojo' },
+              ].map((c) => (
+                <button
+                  key={c.color}
+                  type="button"
+                  onClick={() => setNewGeoColor(c.color)}
+                  className={`w-7 h-7 rounded-full border-2 transition-transform cursor-pointer ${
+                    newGeoColor === c.color
+                      ? 'scale-110 border-slate-900 dark:border-white ring-2 ring-amber-400/50'
+                      : 'border-transparent opacity-70'
+                  }`}
+                  style={{ backgroundColor: c.color }}
+                  title={c.label}
+                />
+              ))}
             </div>
+          </div>
 
-            {/* Evidence Image Display */}
+          <div>
+            <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1.5">
+              Ejecutivos asignados
+            </label>
+            <div className="max-h-32 overflow-y-auto space-y-1.5 bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+              {accessibleAgents.map((ag) => {
+                const isChecked = newGeoAgents.includes(ag.user.id);
+                return (
+                  <label
+                    key={ag.user.id}
+                    className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setNewGeoAgents((cur) => [...cur, ag.user.id]);
+                        } else {
+                          setNewGeoAgents((cur) => cur.filter((id) => id !== ag.user.id));
+                        }
+                      }}
+                      className="rounded text-amber-500 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700"
+                    />
+                    <span>
+                      {ag.user.name} ({ag.user.role === 'TRANSPORTISTA' ? 'Transporte' : 'Ventas'})
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Se guardarán {drawingVertices.length} puntos del perímetro. Recibirás una alerta si un
+            ejecutivo asignado sale de esta zona.
+          </p>
+        </form>
+      </ModalShell>
+
+      {/* Modal: Evidencia de Visita */}
+      <ModalShell
+        isOpen={Boolean(selectedEvidenceVisit)}
+        onClose={() => setSelectedEvidenceVisit(null)}
+        title={selectedEvidenceVisit ? selectedEvidenceVisit.name : 'Evidencia'}
+        subtitle={
+          selectedEvidenceVisit
+            ? `${selectedEvidenceVisit.companyName} · ${selectedEvidenceVisit.address}`
+            : ''
+        }
+        maxWidthClass="max-w-xl"
+        icon={<Camera className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />}
+        footer={
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              onClick={() => setSelectedEvidenceVisit(null)}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+        }
+      >
+        {selectedEvidenceVisit && (
+          <div className="space-y-4">
             {selectedEvidenceVisit.evidenceUrl ? (
-              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-950 max-h-72 flex items-center justify-center">
+              <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 max-h-72 flex items-center justify-center">
                 <img
                   src={selectedEvidenceVisit.evidenceUrl}
                   alt="Evidencia capturada"
@@ -1243,99 +1682,91 @@ export const AdminSupervisorDashboard: React.FC<AdminSupervisorDashboardProps> =
                 />
               </div>
             ) : (
-              <div className="p-8 text-center bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-xs">
+              <div className="p-8 text-center bg-slate-50 dark:bg-slate-800/40 rounded-xl text-slate-500 dark:text-slate-400 text-xs">
                 Sin imagen adjunta
               </div>
             )}
 
-            {/* Evidence Details Breakdown */}
-            <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-              <div className="grid grid-cols-2 gap-2 text-[11px]">
-                <div>
-                  <span className="text-slate-500 block">Actividades Realizadas:</span>
-                  <span className={`font-bold uppercase ${
-                    selectedEvidenceVisit.activityType === 'COBRANZA'
-                      ? 'text-purple-600 dark:text-purple-400'
-                      : selectedEvidenceVisit.activityType === 'VISITA'
-                      ? 'text-sky-600 dark:text-sky-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}>
-                    {formatVisitActivitiesLabel(selectedEvidenceVisit)}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Comprobante / Documento:</span>
-                  <span className="text-slate-900 dark:text-white font-mono font-bold">
-                    {selectedEvidenceVisit.invoiceOrReceiptNumber || 'S/N'}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Monto Total Transacciones:</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 font-bold font-mono tabular-nums">
-                    ${getVisitCombinedAmountUsd(selectedEvidenceVisit).toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
-                  </span>
-                </div>
-                <div>
-                  <span className="text-slate-500 block">Tiempo en Cliente:</span>
-                  <span className="text-amber-600 dark:text-amber-400 font-bold font-mono tabular-nums">
-                    {selectedEvidenceVisit.durationMinutes || 25} minutos
-                  </span>
-                </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pb-3 border-b border-slate-100 dark:border-slate-800 text-xs">
+              <div>
+                <span className="text-slate-500 dark:text-slate-400 block">Actividad</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {formatVisitActivitiesLabel(selectedEvidenceVisit)}
+                </span>
               </div>
-
-              {(selectedEvidenceVisit.venta || selectedEvidenceVisit.cobranza || selectedEvidenceVisit.visita) && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px]">
-                  {selectedEvidenceVisit.venta && (
-                    <div className="p-2 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70">
-                      <span className="font-bold text-emerald-700 dark:text-emerald-400 block">
-                        Venta: ${selectedEvidenceVisit.venta.monto.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
-                      </span>
-                      <span className="text-slate-600 dark:text-slate-300">
-                        {selectedEvidenceVisit.venta.numeroPedido || 'Sin N° Pedido'} · {selectedEvidenceVisit.venta.modalidadVenta}
-                      </span>
-                    </div>
-                  )}
-                  {selectedEvidenceVisit.cobranza && (
-                    <div className="p-2 rounded-lg bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800/70">
-                      <span className="font-bold text-purple-700 dark:text-purple-400 block">
-                        Cobranza: ${selectedEvidenceVisit.cobranza.montoCobrado.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
-                      </span>
-                      <span className="text-slate-600 dark:text-slate-300">
-                        {selectedEvidenceVisit.cobranza.numeroRecibo || 'Sin N° Recibo'} · {selectedEvidenceVisit.cobranza.metodoPago}
-                      </span>
-                    </div>
-                  )}
-                  {selectedEvidenceVisit.visita?.comentario && (
-                    <div className="sm:col-span-2 p-2 rounded-lg bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70">
-                      <span className="font-bold text-sky-700 dark:text-sky-400 block">Comentario de Visita:</span>
-                      <span className="text-slate-700 dark:text-slate-300">{selectedEvidenceVisit.visita.comentario}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {selectedEvidenceVisit.notes && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 text-[11px]">
-                  <span className="text-slate-500 block">Observaciones del Ejecutivo:</span>
-                  <p className="text-slate-700 dark:text-slate-300 italic">"{selectedEvidenceVisit.notes}"</p>
-                </div>
-              )}
+              <div>
+                <span className="text-slate-500 dark:text-slate-400 block">Monto</span>
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  $
+                  {getVisitCombinedAmountUsd(selectedEvidenceVisit).toLocaleString('es-EC', {
+                    minimumFractionDigits: 2,
+                  })}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 dark:text-slate-400 block">Duración</span>
+                <span className="font-semibold text-slate-900 dark:text-white tabular-nums">
+                  {selectedEvidenceVisit.durationMinutes || 25} min
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="text-[10px] text-slate-500">
-                Tachuela GPS y evidencia auditada satelitalmente
-              </span>
-              <button
-                onClick={() => setSelectedEvidenceVisit(null)}
-                className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
-              >
-                Cerrar Visor
-              </button>
-            </div>
+            {(selectedEvidenceVisit.venta ||
+              selectedEvidenceVisit.cobranza ||
+              selectedEvidenceVisit.visita) && (
+              <div className="space-y-2 text-xs">
+                {selectedEvidenceVisit.venta && (
+                  <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30">
+                    <span className="font-semibold text-emerald-800 dark:text-emerald-300 block">
+                      Venta: $
+                      {selectedEvidenceVisit.venta.monto.toLocaleString('es-EC', {
+                        minimumFractionDigits: 2,
+                      })}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {selectedEvidenceVisit.venta.numeroPedido || 'Sin N° Pedido'} ·{' '}
+                      {selectedEvidenceVisit.venta.modalidadVenta}
+                    </span>
+                  </div>
+                )}
+                {selectedEvidenceVisit.cobranza && (
+                  <div className="p-3 rounded-xl bg-purple-50/70 dark:bg-purple-950/30">
+                    <span className="font-semibold text-purple-800 dark:text-purple-300 block">
+                      Cobranza: $
+                      {selectedEvidenceVisit.cobranza.montoCobrado.toLocaleString('es-EC', {
+                        minimumFractionDigits: 2,
+                      })}
+                    </span>
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {selectedEvidenceVisit.cobranza.numeroRecibo || 'Sin N° Recibo'} ·{' '}
+                      {selectedEvidenceVisit.cobranza.metodoPago}
+                    </span>
+                  </div>
+                )}
+                {selectedEvidenceVisit.visita?.comentario && (
+                  <div className="p-3 rounded-xl bg-sky-50/70 dark:bg-sky-950/30">
+                    <span className="font-semibold text-sky-800 dark:text-sky-300 block">
+                      Comentario de visita
+                    </span>
+                    <span className="text-slate-700 dark:text-slate-200">
+                      {selectedEvidenceVisit.visita.comentario}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedEvidenceVisit.notes && (
+              <div className="text-xs">
+                <span className="text-slate-500 dark:text-slate-400 block">Notas</span>
+                <p className="text-slate-700 dark:text-slate-300 mt-0.5">
+                  {selectedEvidenceVisit.notes}
+                </p>
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </ModalShell>
 
       {/* Modal 5-Section Complete Visit Detail & Street View */}
       <VisitDetailAndStreetViewModal

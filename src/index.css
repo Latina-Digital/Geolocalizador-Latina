@@ -54,20 +54,29 @@
     scrollbar-color: var(--geo-scrollbar-thumb) var(--geo-scrollbar-track);
   }
 
-  /* Universal Viewport (100dvw x 100dvh con fallback 100vw x 100vh) */
+  /* Universal Viewport (100dvh + bloqueo estricto de desbordamiento horizontal preservando position: sticky) */
   html,
   body,
   #root,
-  #app,
-  main {
-    width: 100vw;
-    width: 100dvw;
+  #app {
+    width: 100%;
     max-width: 100%;
     min-height: 100vh;
     min-height: 100dvh;
     margin: 0;
     padding: 0;
-    overflow-x: hidden;
+    overflow-x: clip;
+    display: flex;
+    flex-direction: column;
+  }
+
+  main {
+    width: 100%;
+    max-width: 100%;
+    flex: 1 1 auto;
+    margin: 0;
+    padding: 0;
+    overflow-x: clip;
     display: flex;
     flex-direction: column;
   }
@@ -78,6 +87,7 @@
     color: var(--geo-text-primary);
     font-size: var(--geo-body-size);
     transition: background-color 180ms ease, color 180ms ease;
+    overscroll-behavior-x: none;
   }
 
   h1,
@@ -94,6 +104,15 @@
   }
 }
 
+/* Safe Areas iOS (iPhone Notch / Dynamic Island y barra Home Indicator) */
+.geo-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.geo-safe-bottom {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
 /* Utilidades tipográficas fluidas con clamp() */
 .geo-kpi-value {
   font-size: var(--geo-kpi-value-size) !important;
@@ -105,11 +124,17 @@
   font-size: var(--geo-body-size);
 }
 
-/* Contenedor de tabla híbrida con scroll táctil suave */
-.geo-hybrid-table-scroll {
-  width: 100%;
+/* Contenedor de tabla híbrida y modales/drawers con scroll táctil suave en iOS/Android */
+.geo-hybrid-table-scroll,
+.geo-touch-scroll {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
+}
+
+.geo-touch-scroll-y {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 
 /* Área de trabajo principal debajo de la barra superior única (64px + barra alcance compacta) */
@@ -137,6 +162,8 @@
 /* Tarjetas y paneles con estiramiento vertical y horizontal al 100% */
 .geo-fluid-card {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   height: 100%;
   box-sizing: border-box;
   display: flex;
@@ -166,6 +193,10 @@
   grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr) minmax(0, 1.05fr);
 }
 
+.geo-main-split-grid.geo-main-split-grid--no-hud {
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+}
+
 /* Apartado independiente superior derecho — HUD de Control Vital en Vivo */
 .geo-ultrawide-third-panel {
   display: flex;
@@ -193,41 +224,56 @@
    2.A) SMARTPHONES (Ancho <= 767px — Ejecutivos de Ventas en Ruta)
    =================================================================== */
 @media (max-width: 767px) {
+  :root {
+    --geo-fluid-pad: 10px;
+  }
+
+  html {
+    scroll-padding-top: calc(118px + env(safe-area-inset-top, 0px));
+  }
+
   .geo-workspace-shell {
-    padding: clamp(8px, 2vw, 12px);
-    gap: clamp(8px, 2vw, 12px);
-    min-height: calc(100dvh - 110px);
-    padding-bottom: 76px; /* Espacio para la barra de pestañas inferiores rápidas */
+    padding: 10px;
+    gap: 10px;
+    min-height: 0;
+    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .geo-workspace-shell > *,
+  .geo-main-split-grid > * {
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* KPIs en cuadrícula estricta de 2 columnas (repeat(2, 1fr)) al 100% */
   .geo-kpi-auto-grid {
-    grid-template-columns: repeat(2, 1fr) !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;
   }
 
-  /* Flujo vertical adaptable a 1 columna */
+  /* Flujo vertical adaptable a 1 columna con contención estricta de desbordamiento */
   .geo-main-split-grid,
   .geo-responsive-stack {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
     width: 100% !important;
+    max-width: 100% !important;
   }
 
-  /* Mapa con altura mínima garantizada en móvil (55dvh en vista mixta, calc(100dvh - 110px) en pestaña de mapa) */
+  /* Mapa con altura mínima garantizada en móvil */
   .geo-map-surface {
     min-height: 55vh !important;
     min-height: 55dvh !important;
   }
 
   .geo-map-surface-mobile-full {
-    min-height: calc(100vh - 110px) !important;
-    min-height: calc(100dvh - 110px) !important;
-    height: calc(100dvh - 110px) !important;
+    min-height: calc(100vh - 140px) !important;
+    min-height: calc(100dvh - 140px) !important;
+    height: calc(100dvh - 140px) !important;
   }
 
-  /* Ergonomía táctil: botones >= 44px y font-size: 16px en inputs/selects para evitar auto-zoom de iOS */
-  button,
-  [role="button"] {
+  /* Ergonomía táctil: botones principales >= 44px; controles compactos de barra exentos con .geo-btn-compact */
+  button:not(.geo-btn-compact),
+  [role="button"]:not(.geo-btn-compact) {
     min-height: 44px;
   }
 
@@ -235,15 +281,27 @@
   select,
   textarea {
     min-height: 44px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  input:not(.geo-compact-select),
+  select:not(.geo-compact-select),
+  textarea:not(.geo-compact-select) {
     font-size: 16px !important;
   }
 
-  /* Modales en Smartphone: transformación automática a pantalla completa (100vw x 100dvh, sin bordes redondeados) */
+  select.geo-compact-select {
+    min-height: 36px;
+    font-size: 14px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Modales en Smartphone: pantalla completa respetando safe areas */
   .geo-modal-fullviewport {
-    width: 100vw !important;
-    width: 100dvw !important;
-    max-width: 100vw !important;
-    max-width: 100dvw !important;
+    width: 100% !important;
+    max-width: 100% !important;
     height: 100vh !important;
     height: 100dvh !important;
     max-height: 100vh !important;
@@ -254,12 +312,12 @@
 }
 
 /* ===================================================================
-   2.B) TABLETS E IPADS (Ancho 768px a 1024px — Supervisores en Campo)
+   2.B) TABLET VERTICAL (Ancho 768px a 1023px — Mapa 100% + Drawer lateral colapsable)
    =================================================================== */
-@media (min-width: 768px) and (max-width: 1024px) and (orientation: portrait) {
-  /* Portrait: KPIs en fila superior de 4 columnas, mapa al 100% (min-height: 50dvh) y paneles debajo al 100% */
+@media (min-width: 768px) and (max-width: 1023px) {
   .geo-kpi-auto-grid {
-    grid-template-columns: repeat(4, 1fr) !important;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) !important;
+    gap: 10px !important;
   }
 
   .geo-main-split-grid,
@@ -269,20 +327,27 @@
   }
 
   .geo-map-surface {
-    min-height: 50vh !important;
-    min-height: 50dvh !important;
+    min-height: 54vh !important;
+    min-height: 54dvh !important;
   }
 }
 
-@media (min-width: 768px) and (max-width: 1024px) and (orientation: landscape) {
-  /* Landscape: Layout dividido al 100% con Mapa a la izquierda (60%) y Panel de Visitas/Detalles a la derecha (40%) */
+/* ===================================================================
+   2.C) TABLET HORIZONTAL (Ancho 1024px a 1279px — Split-view limpio Mapa + Equipo/Rutero)
+   =================================================================== */
+@media (min-width: 1024px) and (max-width: 1279px) {
   .geo-kpi-auto-grid {
-    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)) !important;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+    gap: 10px !important;
   }
 
   .geo-main-split-grid {
-    grid-template-columns: minmax(0, 60%) minmax(0, 40%) !important;
+    grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr) !important;
     width: 100% !important;
+  }
+
+  .geo-main-split-grid .geo-ultrawide-third-panel {
+    grid-column: 1 / -1;
   }
 
   .geo-map-surface {
@@ -291,11 +356,16 @@
 }
 
 /* ===================================================================
-   2.C) LAPTOPS Y ESCRITORIO ESTÁNDAR (Ancho 1025px a 1920px)
+   2.D) LAPTOPS Y ESCRITORIO ESTÁNDAR (Ancho 1280px a 1920px)
    =================================================================== */
-@media (min-width: 1025px) and (max-width: 1920px) {
+@media (min-width: 1280px) and (max-width: 1920px) {
   .geo-main-split-grid {
-    grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr) minmax(0, 1.05fr);
+    grid-template-columns: minmax(0, 1.75fr) minmax(290px, 1fr) minmax(300px, 1.05fr);
+    width: 100%;
+  }
+
+  .geo-main-split-grid.geo-main-split-grid--no-hud {
+    grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
     width: 100%;
   }
 
@@ -318,6 +388,11 @@
   /* Expande proporcionalmente Mapa (2.3fr) + Panel Equipo/Rutero (1fr) + Apartado HUD Superior Derecho (1.05fr) */
   .geo-main-split-grid {
     grid-template-columns: minmax(0, 2.3fr) minmax(0, 1fr) minmax(0, 1.05fr) !important;
+    width: 100% !important;
+  }
+
+  .geo-main-split-grid.geo-main-split-grid--no-hud {
+    grid-template-columns: minmax(0, 2.35fr) minmax(0, 1fr) !important;
     width: 100% !important;
   }
 

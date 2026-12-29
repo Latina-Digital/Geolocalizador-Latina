@@ -5,6 +5,8 @@
  * Módulo 6: Estudio de Diseño y Estructura para el Administrador (UI Builder - geolatina_ui_config)
  */
 
+import { getSafeLocalStorage } from './safeBrowserStorage';
+
 export const UI_CONFIG_STORAGE_KEY = 'geolatina_ui_config';
 
 export type NavigationPosition = 'TOP_BAR' | 'LEFT_SIDEBAR' | 'RIGHT_SIDEBAR';
@@ -86,7 +88,7 @@ export function getDefaultUiConfig(): GeoLatinaUiConfig {
         showGeofenceBuilder: true,
         showAuditHistoryButton: true,
         showGpsFraudBell: true,
-        showSimulationControls: true,
+        showSimulationControls: false,
       },
     },
     customFormFields: [
@@ -104,7 +106,7 @@ export function getDefaultUiConfig(): GeoLatinaUiConfig {
 
 export function loadUiConfig(storage?: Pick<Storage, 'getItem' | 'setItem'>): GeoLatinaUiConfig {
   const defaults = getDefaultUiConfig();
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return defaults;
 
   try {
@@ -147,7 +149,7 @@ export function saveUiConfig(
     ...config,
     lastModified: new Date().toISOString(),
   };
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (target) {
     try {
       target.setItem(UI_CONFIG_STORAGE_KEY, JSON.stringify(updated));

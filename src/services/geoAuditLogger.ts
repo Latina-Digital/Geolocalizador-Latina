@@ -7,6 +7,8 @@
  * y exportación en CSV (UTF-8 BOM), JSON estructurado y PDF ejecutivo.
  */
 
+import { getSafeLocalStorage } from './safeBrowserStorage';
+
 export const AUDIT_LOGS_STORAGE_KEY = 'geolatina_audit_logs';
 const IDB_NAME = 'GeoLatinaAuditDB';
 const IDB_STORE = 'audit_logs';
@@ -71,98 +73,7 @@ export function detectDeviceBrowserLabel(): string {
 }
 
 export function getInitialSeedAuditLogs(): GeoAuditLogEntry[] {
-  const now = new Date();
-  const todayStr = now.toISOString().split('T')[0];
-  const yesterday = new Date(now.getTime() - 24 * 3600 * 1000);
-  const yesterdayStr = yesterday.toISOString().split('T')[0];
-
-  return [
-    {
-      id: 'aud-seed-101',
-      timestampIso: new Date(now.getTime() - 120 * 60000).toISOString(),
-      timestampLocal: new Date(now.getTime() - 120 * 60000).toLocaleString('es-EC'),
-      dateKey: todayStr,
-      usuario: 'ralcivar',
-      nombreUsuario: 'Ing. Roberto Alcívar',
-      rol: 'ADMINISTRADOR',
-      sucursal: 'Matriz Guayaquil - Parque Industrial Latina',
-      lat: -2.1480,
-      lng: -79.9010,
-      deviceBrowser: 'Desktop · Chrome (Win64)',
-      eventType: 'INICIO_SESION',
-      alertState: 'NORMAL',
-      detail: 'Autenticación corporativa exitosa en GEOLATINA conectada con LatinaSoft.',
-      syncedWithApi: true,
-    },
-    {
-      id: 'aud-seed-102',
-      timestampIso: new Date(now.getTime() - 95 * 60000).toISOString(),
-      timestampLocal: new Date(now.getTime() - 95 * 60000).toLocaleString('es-EC'),
-      dateKey: todayStr,
-      usuario: 'cvera',
-      nombreUsuario: 'Carlos Vera',
-      rol: 'EJECUTIVO_VENTAS',
-      sucursal: 'Sucursal Norte - División Comercial',
-      lat: -2.1550,
-      lng: -79.9050,
-      deviceBrowser: 'Móvil · Chrome (Android 15)',
-      eventType: 'VISITA_CLIENTE',
-      alertState: 'NORMAL',
-      detail: 'Check-out y tachuela en Distribuidora Ferretera del Pacífico: VENTA por $4,850.00 (FAC-LAT-2026-0914) con evidencia fotográfica.',
-      syncedWithApi: true,
-    },
-    {
-      id: 'aud-seed-103',
-      timestampIso: new Date(now.getTime() - 55 * 60000).toISOString(),
-      timestampLocal: new Date(now.getTime() - 55 * 60000).toLocaleString('es-EC'),
-      dateKey: todayStr,
-      usuario: 'cvera',
-      nombreUsuario: 'Carlos Vera',
-      rol: 'EJECUTIVO_VENTAS',
-      sucursal: 'Sucursal Norte - División Comercial',
-      lat: -2.1690,
-      lng: -79.8970,
-      deviceBrowser: 'Móvil · Chrome (Android 15)',
-      eventType: 'VISITA_CLIENTE',
-      alertState: 'NORMAL',
-      detail: 'Check-out y tachuela en Mega Constructor Guayas: COBRANZA por $12,400.00 (REC-COB-GUAYAS-4402) vía Transferencia.',
-      syncedWithApi: true,
-    },
-    {
-      id: 'aud-seed-104',
-      timestampIso: new Date(now.getTime() - 18 * 60000).toISOString(),
-      timestampLocal: new Date(now.getTime() - 18 * 60000).toLocaleString('es-EC'),
-      dateKey: todayStr,
-      usuario: 'cvera',
-      nombreUsuario: 'Carlos Vera',
-      rol: 'EJECUTIVO_VENTAS',
-      sucursal: 'Sucursal Norte - División Comercial',
-      lat: -2.0850,
-      lng: -79.9620,
-      deviceBrowser: 'Móvil · Chrome (Android 15)',
-      eventType: 'ALERTA_FRAUDE_GPS',
-      alertState: 'CRITICA',
-      detail: '[INBORRABLE] GeoIntegrityGuard detectó ALERTA_TELETRANSPORTE: Salto de 12.15 km en 100s (438 km/h) con coords.accuracy=1.0m fijo.',
-      syncedWithApi: true,
-    },
-    {
-      id: 'aud-seed-105',
-      timestampIso: yesterday.toISOString(),
-      timestampLocal: yesterday.toLocaleString('es-EC'),
-      dateKey: yesterdayStr,
-      usuario: 'mparedes',
-      nombreUsuario: 'Lic. Mariana Paredes',
-      rol: 'SUPERVISOR',
-      sucursal: 'Sucursal Norte - Guayaquil Metropolitano',
-      lat: -2.1700,
-      lng: -79.9000,
-      deviceBrowser: 'Tablet · Safari (iPadOS)',
-      eventType: 'EXPORTACION_REPORTE',
-      alertState: 'NORMAL',
-      detail: 'Cierre y descarga de Informe Ejecutivo PDF de cumplimiento de rutas Zona Norte.',
-      syncedWithApi: true,
-    },
-  ];
+  return [];
 }
 
 function persistToIndexedDB(logs: GeoAuditLogEntry[]): void {
@@ -187,7 +98,7 @@ function persistToIndexedDB(logs: GeoAuditLogEntry[]): void {
 }
 
 export function loadAuditLogs(storage?: Pick<Storage, 'getItem' | 'setItem'>): GeoAuditLogEntry[] {
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return getInitialSeedAuditLogs();
 
   try {
@@ -209,7 +120,7 @@ export function saveAuditLogs(
   logs: GeoAuditLogEntry[],
   storage?: Pick<Storage, 'setItem'>
 ): void {
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (target) {
     try {
       target.setItem(AUDIT_LOGS_STORAGE_KEY, JSON.stringify(logs));

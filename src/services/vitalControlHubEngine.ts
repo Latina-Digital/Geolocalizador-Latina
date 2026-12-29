@@ -18,6 +18,7 @@ import {
   isActualPaymentCollectionStatus,
 } from './commercialIntelligenceEngine';
 import { GpsFraudAlertRecord } from './geoIntegrityGuard';
+import { getSafeLocalStorage } from './safeBrowserStorage';
 import {
   PermissionKey,
   ProfilePermissionsSet,
@@ -114,7 +115,7 @@ export function loadVitalHubCollapsedPreference(
   username: string,
   storage?: Pick<Storage, 'getItem'>
 ): boolean {
-  const target = storage || (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return false;
   try {
     return target.getItem(getVitalHubCollapseStorageKey(username)) === 'true';
@@ -128,7 +129,7 @@ export function saveVitalHubCollapsedPreference(
   collapsed: boolean,
   storage?: Pick<Storage, 'setItem'>
 ): void {
-  const target = storage || (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return;
   try {
     target.setItem(getVitalHubCollapseStorageKey(username), collapsed ? 'true' : 'false');

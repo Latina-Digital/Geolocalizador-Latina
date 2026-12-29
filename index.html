@@ -1,10 +1,272 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <script>
       (function () {
+        // 1. Pre-React Boot Shield & Diagnostics (runs in <head> BEFORE any <script type="module">)
+        window.__GEOLATINA_MOUNTED__ = false;
+        window.__GEOLATINA_BOOT_ERRORS__ = [];
+        var bootPanelShown = false;
+        var watchdogTimerId = null;
+
+        function isPreviewOrEmbeddedHost() {
+          try {
+            if (window.self !== window.top) return true;
+          } catch (e) {
+            return true;
+          }
+          var host = (window.location && window.location.hostname) || '';
+          return (
+            host === 'localhost' ||
+            host === '127.0.0.1' ||
+            host.indexOf('ais-dev-') === 0 ||
+            host.indexOf('ais-pre-') === 0 ||
+            host.indexOf('.run.app') !== -1
+          );
+        }
+
+        // Immediately deactivate Service Workers in Preview / Dev / Embedded Iframe so stale SWs NEVER hijack JS modules
+        if (isPreviewOrEmbeddedHost()) {
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                regs.forEach(function (r) {
+                  r.unregister().catch(function () {});
+                });
+              }).catch(function () {});
+            }
+          } catch (e) {}
+          try {
+            if ('caches' in window && caches.keys) {
+              caches.keys().then(function (keys) {
+                keys.forEach(function (k) {
+                  if (k.indexOf('geolatina-pwa-') === 0) {
+                    caches.delete(k).catch(function () {});
+                  }
+                });
+              }).catch(function () {});
+            }
+          } catch (e) {}
+        } else {
+          // On standalone production hosts, only purge outdated SW caches quietly
+          try {
+            if ('caches' in window && caches.keys) {
+              caches.keys().then(function (keys) {
+                keys.forEach(function (k) {
+                  if (
+                    k.indexOf('geolatina-pwa-v3.0') === 0 ||
+                    k.indexOf('geolatina-pwa-v3.1') === 0 ||
+                    k.indexOf('geolatina-pwa-v3.2') === 0 ||
+                    k.indexOf('geolatina-pwa-v3.3') === 0
+                  ) {
+                    caches.delete(k).catch(function () {});
+                  }
+                });
+              }).catch(function () {});
+            }
+          } catch (e) {}
+        }
+
+        function recordBootError(entry) {
+          if (!entry) return;
+          var text = String(entry).trim();
+          if (!text) return;
+          if (window.__GEOLATINA_BOOT_ERRORS__.indexOf(text) === -1) {
+            window.__GEOLATINA_BOOT_ERRORS__.push(text);
+          }
+        }
+
+        function renderFatalBootPanel(title, detail) {
+          if (window.__GEOLATINA_MOUNTED__) return;
+          var root = document.getElementById('root');
+          if (!root) {
+            window.addEventListener('DOMContentLoaded', function () {
+              renderFatalBootPanel(title, detail);
+            }, { once: true });
+            return;
+          }
+          // If React already mounted real content, do not overwrite it
+          if (root.childElementCount > 0 && !root.querySelector('[data-testid="boot-fallback-error"]')) {
+            return;
+          }
+
+          var allErrors = window.__GEOLATINA_BOOT_ERRORS__.slice();
+          if (detail && allErrors.indexOf(String(detail)) === -1) {
+            allErrors.unshift(String(detail));
+          }
+          var combinedDetail = allErrors.length > 0
+            ? allErrors.join('\n\n')
+            : 'No se pudo inicializar el paquete principal JavaScript.';
+
+          if (bootPanelShown) {
+            var existingPre = root.querySelector('[data-testid="boot-fallback-detail"]');
+            if (existingPre) existingPre.textContent = combinedDetail;
+            return;
+          }
+          bootPanelShown = true;
+
+          while (root.firstChild) root.removeChild(root.firstChild);
+
+          var wrapper = document.createElement('div');
+          wrapper.setAttribute('role', 'alert');
+          wrapper.setAttribute('data-testid', 'boot-fallback-error');
+          wrapper.style.cssText =
+            'min-height:100vh;width:100%;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box;background:#0f172a;color:#f8fafc;font-family:"Plus Jakarta Sans",system-ui,sans-serif;';
+
+          var card = document.createElement('div');
+          card.style.cssText =
+            'max-width:600px;width:100%;background:#1e293b;border:1px solid rgba(248,113,113,0.45);border-radius:16px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.45);';
+
+          var h1 = document.createElement('h1');
+          h1.textContent = String(title || 'Error al iniciar GEO LATINA');
+          h1.style.cssText = 'margin:0 0 8px 0;font-size:18px;font-weight:800;color:#fecaca;';
+
+          var p = document.createElement('p');
+          p.textContent = 'Se capturó un fallo técnico antes de montar la interfaz. Detalle exacto del error:';
+          p.style.cssText = 'margin:0 0 14px 0;font-size:13px;color:#cbd5e1;line-height:1.5;';
+
+          var pre = document.createElement('pre');
+          pre.setAttribute('data-testid', 'boot-fallback-detail');
+          pre.textContent = combinedDetail;
+          pre.style.cssText =
+            'margin:0 0 16px 0;padding:12px;border-radius:10px;background:#0f172a;border:1px solid #334155;color:#fca5a5;font-size:12px;font-family:"JetBrains Mono",monospace;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;';
+
+          var actions = document.createElement('div');
+          actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;';
+
+          var clearBtn = document.createElement('button');
+          clearBtn.type = 'button';
+          clearBtn.textContent = 'Limpiar caché y recargar';
+          clearBtn.style.cssText =
+            'padding:9px 14px;border-radius:10px;border:1px solid #475569;background:#334155;color:#f8fafc;font-size:12px;font-weight:700;cursor:pointer;';
+          clearBtn.onclick = function () {
+            var cleanup = [];
+            try {
+              if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+                cleanup.push(
+                  navigator.serviceWorker.getRegistrations().then(function (regs) {
+                    return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                  })
+                );
+              }
+            } catch (e) {}
+            try {
+              if ('caches' in window && caches.keys) {
+                cleanup.push(
+                  caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  })
+                );
+              }
+            } catch (e) {}
+            Promise.all(cleanup).finally(function () {
+              window.location.reload();
+            });
+          };
+
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.textContent = 'Recargar aplicación';
+          retryBtn.style.cssText =
+            'padding:9px 16px;border-radius:10px;border:none;background:#f59e0b;color:#0f172a;font-size:12px;font-weight:800;cursor:pointer;';
+          retryBtn.onclick = function () {
+            window.location.reload();
+          };
+
+          actions.appendChild(clearBtn);
+          actions.appendChild(retryBtn);
+          card.appendChild(h1);
+          card.appendChild(p);
+          card.appendChild(pre);
+          card.appendChild(actions);
+          wrapper.appendChild(card);
+          root.appendChild(wrapper);
+        }
+
+        window.__GEOLATINA_REPORT_BOOT_ERROR__ = function (title, detail) {
+          recordBootError(detail);
+          renderFatalBootPanel(title, detail);
+        };
+
+        window.__GEOLATINA_MARK_MOUNTED__ = function () {
+          window.__GEOLATINA_MOUNTED__ = true;
+          if (watchdogTimerId !== null) {
+            window.clearTimeout(watchdogTimerId);
+            watchdogTimerId = null;
+          }
+        };
+
+        // Capture synchronous errors BEFORE React loads
+        var prevOnError = window.onerror;
+        window.onerror = function (message, source, lineno, colno, error) {
+          if (!window.__GEOLATINA_MOUNTED__) {
+            var stack = error && error.stack ? ('\n' + error.stack) : '';
+            var loc = source ? (' @ ' + source + ':' + (lineno || 0) + ':' + (colno || 0)) : '';
+            var formatted = String(message || (error && error.message) || 'Error JS no especificado') + loc + stack;
+            recordBootError(formatted);
+            renderFatalBootPanel('Error de inicialización — GEO LATINA', formatted);
+          }
+          if (typeof prevOnError === 'function') {
+            return prevOnError.apply(this, arguments);
+          }
+          return false;
+        };
+
+        // Capture-phase listener catches <script type="module"> 404/500/CORS/MIME load failures that do NOT bubble!
+        window.addEventListener('error', function (ev) {
+          if (window.__GEOLATINA_MOUNTED__) return;
+          var target = ev && ev.target;
+          if (target && target !== window && target.tagName === 'SCRIPT') {
+            var src = target.src || target.getAttribute('src') || 'módulo principal';
+            var scriptMsg = 'No se pudo descargar/ejecutar el script: ' + src;
+            recordBootError(scriptMsg);
+            renderFatalBootPanel('Error al cargar paquete JavaScript — GEO LATINA', scriptMsg);
+            return;
+          }
+          var msg = (ev && ev.message) || (ev && ev.error && ev.error.message);
+          if (!msg) return;
+          var stack = ev && ev.error && ev.error.stack ? ('\n' + ev.error.stack) : '';
+          var loc = ev && ev.filename ? (' (' + ev.filename + ':' + (ev.lineno || 0) + ')') : '';
+          var full = msg + loc + stack;
+          recordBootError(full);
+          renderFatalBootPanel('Error de inicialización — GEO LATINA', full);
+        }, true);
+
+        // Capture unhandled promise rejections BEFORE React loads (including dynamic/module import failures)
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__GEOLATINA_MOUNTED__) return;
+          var reason = ev && ev.reason;
+          var msg = typeof reason === 'string'
+            ? reason
+            : (reason && (reason.stack || reason.message)) || String(reason || '');
+          if (!msg) return;
+          recordBootError('UnhandledRejection: ' + msg);
+          renderFatalBootPanel('Error asíncrono de arranque — GEO LATINA', 'UnhandledRejection: ' + msg);
+        });
+
+        // Fallback watchdog (20s) ONLY if #root never mounted; displays exact collected technical errors if any
+        window.addEventListener('DOMContentLoaded', function () {
+          watchdogTimerId = window.setTimeout(function () {
+            if (window.__GEOLATINA_MOUNTED__) return;
+            var root = document.getElementById('root');
+            if (!root || root.childElementCount > 0) return;
+            if (window.__GEOLATINA_BOOT_ERRORS__.length > 0) {
+              renderFatalBootPanel(
+                'Error técnico durante el arranque — GEO LATINA',
+                window.__GEOLATINA_BOOT_ERRORS__.join('\n\n')
+              );
+            } else {
+              renderFatalBootPanel(
+                'La aplicación tardó demasiado en iniciar',
+                'El contenedor raíz (#root) no recibió respuesta del paquete JavaScript tras 20 segundos. Verifique la red o presione "Limpiar caché y recargar".'
+              );
+            }
+          }, 20000);
+        });
+
+        // 2. Google Maps Platform graceful quota/billing error trap
         var GMP_ERROR_PATTERN = /BillingNotEnabledMapError|enable Billing on the Google Cloud Project|project\/_\/billing\/enable|gmp-get-started|LegacyApiNotActivatedMapError|ApiNotActivatedMapError|RefererNotAllowedMapError|InvalidKeyMapError|OverQuotaMapError|QuotaExceededError|DIRECTIONS_ROUTE|REQUEST_DENIED/i;
         window.__gmpBillingRestricted = false;
         window.gm_authFailure = function () {
@@ -61,64 +323,10 @@
   </head>
   <body>
     <div id="root"></div>
-    <script>
-      (function () {
-        // Immediately purge legacy SW caches that could serve stale Vite modules
-        try {
-          if ('caches' in window) {
-            caches.keys().then(function (keys) {
-              keys.forEach(function (k) {
-                if (k.indexOf('geolatina-pwa-v3.0') === 0) {
-                  caches.delete(k).catch(function () {});
-                }
-              });
-            }).catch(function () {});
-          }
-        } catch (e) {}
-
-        // Self-healing watchdog: if #root stays completely empty after 4.5s (e.g. stale browser SW cache), reset SW/caches and reload once
-        window.addEventListener('DOMContentLoaded', function () {
-          window.setTimeout(function () {
-            var root = document.getElementById('root');
-            if (root && root.childElementCount === 0) {
-              var guardKey = 'geolatina_wsod_autorecover_v32';
-              var alreadyRecovered = false;
-              try {
-                alreadyRecovered = sessionStorage.getItem(guardKey) === '1';
-              } catch (e) {}
-              if (!alreadyRecovered) {
-                try {
-                  sessionStorage.setItem(guardKey, '1');
-                } catch (e) {}
-                var tasks = [];
-                try {
-                  if ('serviceWorker' in navigator) {
-                    tasks.push(
-                      navigator.serviceWorker.getRegistrations().then(function (regs) {
-                        return Promise.all(regs.map(function (r) { return r.unregister(); }));
-                      })
-                    );
-                  }
-                } catch (e) {}
-                try {
-                  if ('caches' in window) {
-                    tasks.push(
-                      caches.keys().then(function (keys) {
-                        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
-                      })
-                    );
-                  }
-                } catch (e) {}
-                Promise.all(tasks).finally(function () {
-                  window.location.reload();
-                });
-              }
-            }
-          }, 4500);
-        });
-      })();
-    </script>
-    <script type="module" src="/src/main.tsx"></script>
+    <script
+      type="module"
+      src="/src/main.tsx"
+      onerror="window.__GEOLATINA_REPORT_BOOT_ERROR__ && window.__GEOLATINA_REPORT_BOOT_ERROR__('Error al cargar /src/main.tsx', 'El navegador no pudo descargar o compilar el punto de entrada JavaScript (/src/main.tsx).')"
+    ></script>
   </body>
 </html>
-

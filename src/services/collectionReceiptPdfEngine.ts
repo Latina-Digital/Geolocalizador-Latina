@@ -69,8 +69,8 @@ export function generateNextCorrelativeReceiptNumber(now: Date = new Date()): st
   const year = now.getFullYear();
   let nextSeq = 1;
 
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(COLLECTION_RECEIPT_SEQ_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as { year?: number; lastSeq?: number };
@@ -82,9 +82,9 @@ export function generateNextCorrelativeReceiptNumber(now: Date = new Date()): st
         COLLECTION_RECEIPT_SEQ_STORAGE_KEY,
         JSON.stringify({ year, lastSeq: nextSeq })
       );
-    } catch {
-      nextSeq = Math.max(1, Math.floor(Date.now() % 99999));
     }
+  } catch {
+    nextSeq = Math.max(1, Math.floor(Date.now() % 99999));
   }
 
   return formatCorrelativeReceiptNumber(year, nextSeq);

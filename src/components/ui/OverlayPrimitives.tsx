@@ -2,13 +2,13 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Reusable accessible Modal & Slide-Over Drawer primitives for GEO LATINA.
- * Supports ESC close, backdrop click close, backdrop-blur, smooth transitions,
- * responsive mobile full-screen / bottom-sheet layout, and Light/Dark theme pairs.
+ * Reusable accessible Modal, Slide-Over Drawer & Disclosure primitives for GEO LATINA.
+ * Unified Light/Dark theme surfaces, ESC & backdrop close, calm visual hierarchy,
+ * and progressive disclosure for technical details.
  */
 
-import React, { useEffect } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ChevronDown, X } from 'lucide-react';
 
 interface ModalShellProps {
   isOpen: boolean;
@@ -19,6 +19,8 @@ interface ModalShellProps {
   headerActions?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClass?: string;
+  zIndexClass?: string;
+  bodyClassName?: string;
   children: React.ReactNode;
   testId?: string;
 }
@@ -31,7 +33,9 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   icon,
   headerActions,
   footer,
-  maxWidthClass = 'max-w-5xl',
+  maxWidthClass = 'max-w-3xl',
+  zIndexClass = 'z-50',
+  bodyClassName,
   children,
   testId,
 }) => {
@@ -60,24 +64,24 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       aria-modal="true"
       aria-label={title}
       data-testid={testId}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4 md:p-6 bg-slate-900/50 dark:bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150"
+      className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center sm:p-4 md:p-6 bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`w-full ${maxWidthClass} h-[94dvh] sm:h-auto sm:max-h-[90dvh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150`}
+        className={`w-full ${maxWidthClass} max-h-[92dvh] sm:max-h-[88dvh] bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95 duration-150`}
       >
         {/* Clean Sticky Header */}
-        <div className="px-4 sm:px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-start sm:items-center justify-between gap-3 shrink-0">
-          <div className="flex items-start sm:items-center gap-3 min-w-0">
+        <div className="px-5 sm:px-6 py-4 bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             {icon && (
-              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                 {icon}
               </div>
             )}
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight truncate">
+              <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white tracking-tight truncate">
                 {title}
               </h2>
               {subtitle && (
@@ -94,7 +98,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
               type="button"
               onClick={onClose}
               aria-label={`Cerrar ${title}`}
-              className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -102,17 +106,58 @@ export const ModalShell: React.FC<ModalShellProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 bg-slate-50/70 dark:bg-slate-950/40">
+        <div
+          className={
+            bodyClassName
+              ? `geo-touch-scroll-y ${bodyClassName}`
+              : 'flex-1 overflow-y-auto geo-touch-scroll-y px-4 sm:px-6 py-4 sm:py-5 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200'
+          }
+        >
           {children}
         </div>
 
         {/* Optional Footer */}
         {footer && (
-          <div className="px-4 sm:px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="px-4 sm:px-6 py-3.5 geo-safe-bottom bg-slate-50/80 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 shrink-0">
             {footer}
           </div>
         )}
       </div>
+    </div>
+  );
+};
+
+interface ModalDisclosureProps {
+  label: string;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+  className?: string;
+}
+
+export const ModalDisclosure: React.FC<ModalDisclosureProps> = ({
+  label,
+  defaultOpen = false,
+  children,
+  className = '',
+}) => {
+  const [open, setOpen] = useState(defaultOpen);
+
+  return (
+    <div className={`border-t border-slate-100 dark:border-slate-800 pt-3 ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="w-full flex items-center justify-between gap-2 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer"
+      >
+        <span>{label}</span>
+        <ChevronDown
+          className={`w-4 h-4 shrink-0 transition-transform duration-150 ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+      {open && <div className="pt-3">{children}</div>}
     </div>
   );
 };
@@ -173,7 +218,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
       data-testid={testId}
       className={`fixed inset-0 z-50 flex ${
         isLeft ? 'justify-start' : 'justify-end'
-      } bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-sm animate-in fade-in duration-150`}
+      } bg-slate-900/45 dark:bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -186,15 +231,15 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
         } duration-200 shadow-2xl flex flex-col overflow-hidden`}
       >
         {/* Header */}
-        <div className="px-5 py-4 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-4 geo-safe-top bg-white dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             {icon && (
-              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                 {icon}
               </div>
             )}
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900 dark:text-white tracking-tight truncate">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white tracking-tight truncate">
                 {title}
               </h2>
               {subtitle && (
@@ -211,7 +256,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label={`Cerrar ${title}`}
-              className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="geo-btn-compact p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -219,13 +264,13 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto bg-slate-50/60 dark:bg-slate-950/35">
+        <div className="flex-1 overflow-y-auto geo-touch-scroll-y bg-white dark:bg-slate-900">
           {children}
         </div>
 
         {/* Optional Footer */}
         {footer && (
-          <div className="px-5 py-3.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="px-4 sm:px-5 py-3.5 geo-safe-bottom bg-slate-50/80 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 shrink-0">
             {footer}
           </div>
         )}

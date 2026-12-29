@@ -65,8 +65,8 @@ export const AlertsDrawer: React.FC<AlertsDrawerProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       side="right"
-      title="Notificaciones y Alertas de Ubicación"
-      subtitle="Telemetría satelital, auditoría GPS y bitácora operativa"
+      title="Notificaciones"
+      subtitle="Alertas en ruta y actividad reciente"
       icon={<Bell className="w-5 h-5" />}
       widthClass="max-w-md sm:max-w-lg"
       testId="notifications-right-drawer"

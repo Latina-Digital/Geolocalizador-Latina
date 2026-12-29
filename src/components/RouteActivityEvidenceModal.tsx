@@ -26,10 +26,18 @@ import {
   Printer,
   ShoppingCart,
   Upload,
+  UserCog,
   X,
 } from 'lucide-react';
 import type { ClientVisit, PaymentMethod, RouteActivityKind } from '../types';
+import type { ReceivableInvoiceRecord } from '../services/commercialIntelligenceEngine';
+import {
+  ClientDataUpdatePayload,
+  normalizeToOfficialClientType,
+} from '../services/clientCatalogEngine';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
+import { ModalShell } from './ui/OverlayPrimitives';
+import { ClientDataUpdatePanel } from './ClientDataUpdatePanel';
 import { calculateMinutesBetweenTimes } from '../utils/geoCalculations';
 import {
   CobranzaFormState,
@@ -37,7 +45,9 @@ import {
   VentaFormState,
   VisitaFormState,
   buildRouteActivitySubmission,
+  computeInvoiceCollectionPreview,
   extractInitialModalStates,
+  findEligibleInvoicesForVisit,
   formatVisitActivitiesLabel,
   toggleRouteActivity,
   validateRouteActivityForm,
@@ -57,7 +67,11 @@ import {
 
 interface RouteActivityEvidenceModalProps {
   visit: ClientVisit;
+  executiveId?: string;
   executiveName: string;
+  receivableInvoices?: ReceivableInvoiceRecord[];
+  initialOpenClientEditor?: boolean;
+  onUpdateClientData?: (payload: ClientDataUpdatePayload) => void;
   onClose: () => void;
   onSave: (visitId: string, payload: RouteActivityUpdatePayload) => void;
 }
@@ -70,7 +84,11 @@ const WhatsAppOfficialIcon: React.FC<{ className?: string }> = ({ className = 'w
 
 export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProps> = ({
   visit,
+  executiveId,
   executiveName,
+  receivableInvoices = [],
+  initialOpenClientEditor = false,
+  onUpdateClientData,
   onClose,
   onSave,
 }) => {
@@ -115,6 +133,8 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [isEditingClient, setIsEditingClient] = useState<boolean>(initialOpenClientEditor);
+  const [clientUpdateFeedback, setClientUpdateFeedback] = useState<string | null>(null);
 
   // Re-sincronizar si cambia la visita seleccionada
   useEffect(() => {
@@ -134,11 +154,68 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
     setVisitaError(null);
     setSavedReceiptConfirmation(null);
     setWhatsAppFeedback(null);
-  }, [visit.id]);
+    setIsEditingClient(initialOpenClientEditor);
+    setClientUpdateFeedback(null);
+  }, [visit.id, initialOpenClientEditor]);
 
   const isVentaActive = selectedActivities.includes('VENTA');
   const isCobranzaActive = selectedActivities.includes('COBRANZA');
   const isVisitaActive = selectedActivities.includes('VISITA');
+
+  const eligibleInvoices = useMemo(
+    () =>
+      findEligibleInvoicesForVisit(receivableInvoices, {
+        executiveId,
+        clientRuc: clientRucInput || visit.clientRuc,
+        clientName: visit.name,
+        companyName: visit.companyName,
+      }),
+    [receivableInvoices, executiveId, clientRucInput, visit.clientRuc, visit.name, visit.companyName]
+  );
+
+  const selectedInvoice = useMemo(
+    () =>
+      eligibleInvoices.allPendingInvoices.find(
+        (inv) => inv.id === (cobranzaState.selectedInvoiceId || '')
+      ) || null,
+    [eligibleInvoices.allPendingInvoices, cobranzaState.selectedInvoiceId]
+  );
+
+  const selectedInvoicePreview = useMemo(
+    () =>
+      selectedInvoice
+        ? computeInvoiceCollectionPreview(selectedInvoice, cobranzaState.montoCobrado)
+        : null,
+    [selectedInvoice, cobranzaState.montoCobrado]
+  );
+
+  // Auto-seleccionar factura del cliente al activar Cobranza si existe una pendiente
+  useEffect(() => {
+    if (!isCobranzaActive || selectedInvoice) return;
+    const candidate = eligibleInvoices.matchingClientInvoices[0];
+    if (candidate) {
+      setCobranzaState((prev) => ({
+        ...prev,
+        selectedInvoiceId: candidate.id,
+        montoCobrado:
+          prev.montoCobrado && Number.parseFloat(prev.montoCobrado) > 0
+            ? prev.montoCobrado
+            : candidate.pendingBalanceUsd.toFixed(2),
+        numeroRecibo: prev.numeroRecibo || candidate.invoiceNumber,
+      }));
+    }
+  }, [isCobranzaActive, selectedInvoice, eligibleInvoices.matchingClientInvoices]);
+
+  const handleSelectCollectionInvoice = (invoiceId: string) => {
+    const inv = eligibleInvoices.allPendingInvoices.find((item) => item.id === invoiceId);
+    setCobranzaState((prev) => ({
+      ...prev,
+      selectedInvoiceId: invoiceId,
+      montoCobrado: inv ? inv.pendingBalanceUsd.toFixed(2) : prev.montoCobrado,
+      numeroRecibo: inv ? inv.invoiceNumber : prev.numeroRecibo,
+    }));
+    setCobranzaError(null);
+  };
 
   // Campos personalizados adicionales excluyendo el campo de RUC (ya renderizado como campo general dedicado)
   const extraCustomFields = useMemo(() => {
@@ -179,18 +256,6 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
     }
   };
 
-  const handleUsePresetEvidence = (sampleType: 'factura' | 'cobro' | 'local') => {
-    let url = 'https://images.unsplash.com/photo-1554224155-6726b3ff858f?w=500&auto=format&fit=crop&q=80';
-    if (sampleType === 'cobro') {
-      url = 'https://images.unsplash.com/photo-1586281380349-632531db7ed4?w=500&auto=format&fit=crop&q=80';
-    } else if (sampleType === 'local') {
-      url = 'https://images.unsplash.com/photo-1581091226825-a6a2a5aee158?w=500&auto=format&fit=crop&q=80';
-    }
-    setEvidencePreview(url);
-    setEvidenceType('photo');
-    setEvidenceError(null);
-  };
-
   const handleSaveActivityAndCheckout = async () => {
     const validation = validateRouteActivityForm({
       actividades: selectedActivities,
@@ -205,6 +270,13 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
     setVentaError(validation.ventaError);
     setCobranzaError(validation.cobranzaError);
     setVisitaError(validation.visitaError);
+
+    if (isCobranzaActive && selectedInvoice && selectedInvoicePreview?.exceedsBalance) {
+      setCobranzaError(
+        `El monto cobrado no puede superar el saldo pendiente de la factura ($${selectedInvoice.pendingBalanceUsd.toLocaleString('en-US', { minimumFractionDigits: 2 })}).`
+      );
+      return;
+    }
 
     if (!validation.valid || !evidencePreview) {
       return;
@@ -243,6 +315,7 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
       travelMinutesFromPrevious: visit.travelMinutesFromPrevious || 15,
       executiveName,
       correlativeReceiptNumber,
+      selectedInvoice,
     });
 
     // Persistir la visita con actividades[], venta, cobranza y visita independientes
@@ -329,40 +402,15 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 dark:bg-black/80 backdrop-blur-sm overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="route-activity-modal-title"
-      data-testid="route-activity-evidence-modal"
+    <ModalShell
+      isOpen={true}
+      onClose={onClose}
+      title="Registrar actividad en cliente"
+      subtitle={`${visit.name}${visit.address ? ` · ${visit.address}` : ''}`}
+      maxWidthClass="max-w-2xl"
+      testId="route-activity-evidence-modal"
     >
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl w-full max-w-2xl max-h-[92dvh] p-5 shadow-2xl flex flex-col justify-between gap-4 overflow-y-auto">
-        {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-200 dark:border-slate-800 pb-3 gap-3">
-          <div>
-            <span className="text-[10px] font-black uppercase text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-500/10 px-2 py-0.5 rounded border border-amber-200 dark:border-amber-500/20">
-              REGISTRO DE TACHUELA EN RUTA
-            </span>
-            <h3
-              id="route-activity-modal-title"
-              className="text-base font-bold text-slate-900 dark:text-white mt-1"
-            >
-              Registro de Actividad & Evidencia en Cliente
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {visit.name}
-              {visit.address ? ` • ${visit.address}` : ''}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Cerrar Registro de Actividad"
-            className="text-slate-400 hover:text-slate-700 dark:hover:text-white text-lg font-bold p-1 cursor-pointer"
-          >
-            ✕
-          </button>
-        </div>
+      <div className="space-y-4">
 
         {/* Confirmación persistente de Recibo Oficial PDF + WhatsApp (solo cuando se guardó Cobranza) */}
         {savedReceiptConfirmation ? (
@@ -516,6 +564,85 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
         ) : (
           <>
             <div className="space-y-4">
+              {/* 0. Ficha rápida del cliente con acceso directo a "Actualizar datos del cliente" */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                      {visit.name}
+                    </span>
+                    <span
+                      data-testid="route-client-type-label"
+                      className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 px-2 py-0.5 rounded-md"
+                    >
+                      {normalizeToOfficialClientType(visit.clientType)}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    RUC: {clientRucInput || visit.clientRuc || 'Sin RUC'}
+                    {visit.contactPerson ? ` · ${visit.contactPerson}` : ''}
+                    {visit.phone ? ` · ${visit.phone}` : ''}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="route-update-client-btn"
+                  onClick={() => {
+                    setIsEditingClient((prev) => !prev);
+                    setClientUpdateFeedback(null);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 hover:border-amber-300 dark:hover:border-amber-700 text-xs font-semibold text-slate-800 dark:text-amber-300 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                >
+                  <UserCog className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>{isEditingClient ? 'Ocultar edición' : 'Actualizar datos del cliente'}</span>
+                </button>
+              </div>
+
+              {clientUpdateFeedback && !isEditingClient && (
+                <div
+                  role="status"
+                  data-testid="route-client-updated-notice"
+                  className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200 flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>{clientUpdateFeedback}</span>
+                </div>
+              )}
+
+              {isEditingClient && (
+                <ClientDataUpdatePanel
+                  testIdPrefix="route-client-update"
+                  initialData={{
+                    visitId: visit.id,
+                    name: visit.name,
+                    companyName: visit.companyName,
+                    clientRuc: clientRucInput || visit.clientRuc || '',
+                    clientType: visit.clientType,
+                    contactPerson: visit.contactPerson,
+                    phone: visit.phone,
+                    address: visit.reverseGeocodedAddress || visit.address,
+                    lat: visit.lat,
+                    lng: visit.lng,
+                  }}
+                  onCancel={() => setIsEditingClient(false)}
+                  onSaveClientData={(payload) => {
+                    setClientRucInput(payload.clientRuc);
+                    if (payload.phone) {
+                      setCobranzaState((prev) => ({
+                        ...prev,
+                        whatsappPhone: payload.phone,
+                      }));
+                    }
+                    onUpdateClientData?.(payload);
+                    setIsEditingClient(false);
+                    setClientUpdateFeedback(
+                      `Datos de "${payload.name}" actualizados (${payload.clientType}).`
+                    );
+                  }}
+                />
+              )}
+
               {/* 1. Selector múltiple de 3 botones */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
@@ -779,6 +906,101 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
                     </span>
                   </div>
 
+                  {/* Selector de factura pendiente a cobrar */}
+                  {eligibleInvoices.allPendingInvoices.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="route-cobranza-invoice-select"
+                          className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          Factura a cobrar
+                        </label>
+                        {selectedInvoice && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCobranzaState((prev) => ({
+                                ...prev,
+                                montoCobrado: selectedInvoice.pendingBalanceUsd.toFixed(2),
+                              }))
+                            }
+                            className="text-[11px] font-medium text-purple-700 dark:text-purple-400 hover:underline tabular-nums cursor-pointer"
+                          >
+                            Aplicar saldo total ($
+                            {selectedInvoice.pendingBalanceUsd.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                            })}
+                            )
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        id="route-cobranza-invoice-select"
+                        data-testid="route-cobranza-invoice-select"
+                        value={cobranzaState.selectedInvoiceId || ''}
+                        onChange={(e) => handleSelectCollectionInvoice(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-purple-500"
+                      >
+                        <option value="">Selecciona la factura pendiente...</option>
+                        {eligibleInvoices.matchingClientInvoices.length > 0 && (
+                          <optgroup label="Facturas pendientes del cliente">
+                            {eligibleInvoices.matchingClientInvoices.map((inv) => (
+                              <option key={inv.id} value={inv.id}>
+                                {inv.invoiceNumber} · Saldo $
+                                {inv.pendingBalanceUsd.toLocaleString('en-US', {
+                                  minimumFractionDigits: 2,
+                                })}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {eligibleInvoices.otherPendingInvoices.length > 0 && (
+                          <optgroup label="Otras facturas pendientes en cartera">
+                            {eligibleInvoices.otherPendingInvoices.map((inv) => (
+                              <option key={inv.id} value={inv.id}>
+                                {inv.invoiceNumber} · {inv.clientName} — Saldo $
+                                {inv.pendingBalanceUsd.toLocaleString('en-US', {
+                                  minimumFractionDigits: 2,
+                                })}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                      {selectedInvoice && selectedInvoicePreview && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                          <span>
+                            Saldo actual: $
+                            {selectedInvoice.pendingBalanceUsd.toLocaleString('en-US', {
+                              minimumFractionDigits: 2,
+                            })}
+                          </span>
+                          <span
+                            className={
+                              selectedInvoicePreview.exceedsBalance
+                                ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                : selectedInvoicePreview.isFullSettlement
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : 'font-semibold text-amber-700 dark:text-amber-400'
+                            }
+                          >
+                            {selectedInvoicePreview.exceedsBalance
+                              ? 'Supera el saldo pendiente'
+                              : `Saldo tras cobro: $${selectedInvoicePreview.newBalanceUsd.toLocaleString(
+                                  'en-US',
+                                  { minimumFractionDigits: 2 }
+                                )} · ${
+                                  selectedInvoicePreview.isFullSettlement
+                                    ? 'Cancelada'
+                                    : 'Abono parcial'
+                                }`}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label
@@ -1009,35 +1231,6 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
                   </label>
                 </div>
 
-                <div className="pt-1">
-                  <span className="text-[10px] text-slate-500 font-bold block mb-1">
-                    Presets de Prueba Rápida:
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleUsePresetEvidence('factura')}
-                      className="px-2 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] text-slate-700 dark:text-slate-300 rounded border border-slate-200 dark:border-slate-800 cursor-pointer"
-                    >
-                      Factura Firmada
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUsePresetEvidence('cobro')}
-                      className="px-2 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] text-slate-700 dark:text-slate-300 rounded border border-slate-200 dark:border-slate-800 cursor-pointer"
-                    >
-                      Cheque / Comprobante
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleUsePresetEvidence('local')}
-                      className="px-2 py-1 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] text-slate-700 dark:text-slate-300 rounded border border-slate-200 dark:border-slate-800 cursor-pointer"
-                    >
-                      Fachada Cliente
-                    </button>
-                  </div>
-                </div>
-
                 {evidencePreview && (
                   <div className="relative mt-2 rounded-xl overflow-hidden border-2 border-emerald-500 max-h-40 bg-black flex items-center justify-center">
                     <img
@@ -1173,6 +1366,6 @@ export const RouteActivityEvidenceModal: React.FC<RouteActivityEvidenceModalProp
           </>
         )}
       </div>
-    </div>
+    </ModalShell>
   );
 };

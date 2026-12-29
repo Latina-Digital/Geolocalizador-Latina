@@ -7,6 +7,7 @@
  */
 
 import { calculateDistanceKm } from '../utils/geoCalculations';
+import { getSafeLocalStorage } from './safeBrowserStorage';
 import { getRoleHierarchyLevel } from './latinaApiEngine';
 
 export const GPS_FRAUD_ALERTS_STORAGE_KEY = 'geolatina_gps_fraud_alerts';
@@ -231,34 +232,10 @@ export function canUserAccessGpsFraudAlerts(rol: string | undefined): boolean {
   return getRoleHierarchyLevel(rol) >= 2;
 }
 
-export const INITIAL_SEED_FRAUD_ALERTS: GpsFraudAlertRecord[] = [
-  {
-    id: 'fraud-seed-001',
-    executiveId: 'agt-1',
-    executiveName: 'Carlos Vera',
-    executiveRole: 'EJECUTIVO_VENTAS',
-    sucursal: 'Sucursal Norte - División Comercial',
-    timestampIso: new Date(Date.now() - 18 * 60 * 1000).toISOString(),
-    timestampLocal: new Date(Date.now() - 18 * 60 * 1000).toLocaleString('es-EC'),
-    lat: -2.0850,
-    lng: -79.9620,
-    previousLat: -2.1810,
-    previousLng: -79.9130,
-    calculatedSpeedKmh: 438,
-    reportedAccuracyMeters: 1.0,
-    anomalyCode: 'ALERTA_TELETRANSPORTE',
-    heuristicNumber: 1,
-    heuristicTitle: 'Heurística #1: Velocidad / Teletransporte Imposible',
-    technicalReason:
-      'Salto geográfico de 12.15 km en 100s (Velocidad calculada Haversine: 438 km/h > límite 130 km/h) con precisión fija clavada en 1.0m. Indicio directo de aplicativo Fake GPS.',
-    severity: 'CRÍTICA',
-    acknowledgedBySupervisor: false,
-    immutableHash: 'SHA256-LATINA-8F92A1B4-H1',
-  },
-];
+export const INITIAL_SEED_FRAUD_ALERTS: GpsFraudAlertRecord[] = [];
 
 export function loadGpsFraudAlerts(storage?: Pick<Storage, 'getItem' | 'setItem'>): GpsFraudAlertRecord[] {
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return INITIAL_SEED_FRAUD_ALERTS;
 
   try {
@@ -278,7 +255,7 @@ export function saveGpsFraudAlerts(
   alerts: GpsFraudAlertRecord[],
   storage?: Pick<Storage, 'setItem'>
 ): void {
-  const target = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const target = storage ?? getSafeLocalStorage();
   if (!target) return;
   try {
     target.setItem(GPS_FRAUD_ALERTS_STORAGE_KEY, JSON.stringify(alerts));

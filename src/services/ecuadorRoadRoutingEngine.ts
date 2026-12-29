@@ -464,17 +464,17 @@ export class RouteGeometryCache<T> {
     if (this.memory.has(key)) {
       return this.memory.get(key) ?? null;
     }
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      try {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
         const raw = window.sessionStorage.getItem(`${this.storagePrefix}${key}`);
         if (raw) {
           const parsed = JSON.parse(raw) as T;
           this.memory.set(key, parsed);
           return parsed;
         }
-      } catch {
-        // Ignore sessionStorage parse errors
       }
+    } catch {
+      // Ignore sessionStorage SecurityError or parse errors
     }
     return null;
   }
@@ -488,12 +488,12 @@ export class RouteGeometryCache<T> {
     }
     this.memory.set(key, value);
 
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      try {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
         window.sessionStorage.setItem(`${this.storagePrefix}${key}`, JSON.stringify(value));
-      } catch {
-        // Ignore sessionStorage quota exceeded errors
       }
+    } catch {
+      // Ignore sessionStorage SecurityError or quota exceeded errors
     }
   }
 

@@ -60,7 +60,7 @@ export function sanitizeStoredAlerts(
 
     cleaned.push({
       id: typeof obj.id === 'string' && obj.id.trim() ? obj.id : `alt-recovered-${i}`,
-      agentId: typeof obj.agentId === 'string' && obj.agentId.trim() ? obj.agentId : 'agt-1',
+      agentId: typeof obj.agentId === 'string' && obj.agentId.trim() ? obj.agentId : 'sin-asignar',
       agentName: typeof obj.agentName === 'string' && obj.agentName.trim() ? obj.agentName : 'Ejecutivo en Ruta',
       type: normalizedType,
       severity: normalizedSeverity,
@@ -93,11 +93,6 @@ export function sanitizeStoredAgents(
   const keys = Object.keys(source);
   if (keys.length === 0) return fallback;
 
-  // Ensure enriched CARLOS_VISITS fields are present for legacy cache migration
-  if (source['agt-1'] && !source['agt-1']?.visits?.[0]?.clientRuc) {
-    return fallback;
-  }
-
   const sanitized: Record<string, AgentRealTimeState> = {};
   for (const key of keys) {
     const entry = source[key];
@@ -112,20 +107,30 @@ export function sanitizeStoredAgents(
     const safeLocation =
       Number.isFinite(lat) && Number.isFinite(lng)
         ? { lat, lng }
-        : base.currentLocation;
+        : base?.currentLocation || { lat: 0, lng: 0 };
+
+    const safeBaseUser = base?.user || {
+      id: String(entry.user.id),
+      name: String(entry.user.name),
+      email: String(entry.user.email || ''),
+      role: entry.user.role || 'EJECUTIVO_VENTAS',
+      phone: String(entry.user.phone || ''),
+      zone: String(entry.user.zone || 'Nacional'),
+      avatar: String(entry.user.avatar || ''),
+    };
 
     sanitized[key] = {
-      ...base,
+      ...(base || {}),
       ...entry,
-      user: sanitizeStoredUser(entry.user, base.user),
+      user: sanitizeStoredUser(entry.user, safeBaseUser),
       currentLocation: safeLocation,
-      speed: Number.isFinite(Number(entry.speed)) ? Number(entry.speed) : base.speed,
-      battery: Number.isFinite(Number(entry.battery)) ? Number(entry.battery) : base.battery,
-      todayKm: Number.isFinite(Number(entry.todayKm)) ? Number(entry.todayKm) : base.todayKm,
-      gpsSignal: entry.gpsSignal || base.gpsSignal,
-      currentStatus: entry.currentStatus || base.currentStatus,
-      routeHistory: Array.isArray(entry.routeHistory) ? entry.routeHistory : base.routeHistory,
-      visits: Array.isArray(entry.visits) ? entry.visits : base.visits,
+      speed: Number.isFinite(Number(entry.speed)) ? Number(entry.speed) : (base?.speed ?? 0),
+      battery: Number.isFinite(Number(entry.battery)) ? Number(entry.battery) : (base?.battery ?? 0),
+      todayKm: Number.isFinite(Number(entry.todayKm)) ? Number(entry.todayKm) : (base?.todayKm ?? 0),
+      gpsSignal: entry.gpsSignal || base?.gpsSignal || 'sin_conexion',
+      currentStatus: entry.currentStatus || base?.currentStatus || 'inactivo',
+      routeHistory: Array.isArray(entry.routeHistory) ? entry.routeHistory : (base?.routeHistory ?? []),
+      visits: Array.isArray(entry.visits) ? entry.visits : (base?.visits ?? []),
       assignedGeofence:
         entry.assignedGeofence && entry.assignedGeofence.center
           ? entry.assignedGeofence

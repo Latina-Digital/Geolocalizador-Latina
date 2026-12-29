@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { User } from '../types';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
-import { SYSPRO_CONFIGURED_ROLES, canUserAccessTicConfig } from '../services/latinaApiEngine';
+import { SYSPRO_CONFIGURED_ROLES } from '../services/latinaApiEngine';
+import { ModalShell, ModalDisclosure } from './ui/OverlayPrimitives';
 import {
   Lock,
   User as UserIcon,
@@ -9,11 +10,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Layers,
-  X,
-  Building2,
-  Settings,
-  Server,
 } from 'lucide-react';
 
 interface LoginModalProps {
@@ -31,16 +27,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     user: latinaSession,
     loginWithLatinaSoft,
     config,
-    openSysConfigModal,
   } = useGeoLatinaSystem();
 
   const [usuario, setUsuario] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  const [showRolesList, setShowRolesList] = useState(false);
-
-  const isTicAuthorized = canUserAccessTicConfig(latinaSession);
 
   const handleSysproLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +40,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
     const cleanUser = usuario.trim();
     if (!cleanUser || !password) {
-      setErrorMessage('Ingrese su usuario Syspro y contraseña para continuar.');
+      setErrorMessage('Ingrese su usuario y contraseña para continuar.');
       return;
     }
 
@@ -63,177 +55,100 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
       if (result.ok && result.session) {
         onSelectUser({
-          id: result.session.mappedGeoLatinaUserId || `usr-${result.session.usuario.toLowerCase()}`,
+          id: result.session.mappedGeoLatinaUserId || `syspro-${result.session.usuario.toLowerCase()}`,
           name: result.session.nombreCompleto || result.session.usuario,
           email: `${result.session.usuario.toLowerCase()}@industriallatina.com`,
-          role: result.session.mappedGeoLatinaRole || 'DIRECTOR_GENERAL',
-          phone: currentUser.phone || '+593 99 412 8890',
+          role: result.session.mappedGeoLatinaRole || 'EJECUTIVO_VENTAS',
+          phone: '+593 99 000 0000',
           zone: result.session.sucursal || config.defaultSucursal,
-          avatar: currentUser.avatar || 'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=150&q=80',
+          avatar: '',
         });
         onClose();
       } else {
-        setErrorMessage(result.error || 'Credenciales inválidas en Syspro.');
+        setErrorMessage(result.error || 'Usuario o contraseña incorrectos.');
       }
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Error de comunicación con el servidor Syspro.');
+      setErrorMessage(err?.message || 'No se pudo conectar con el servidor.');
     } finally {
       setIsLoading(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm">
-      <div className="geo-modal-fullviewport bg-slate-900 border border-slate-700/80 rounded-2xl w-[96vw] max-w-2xl h-[92dvh] max-h-[92dvh] p-5 sm:p-6 shadow-2xl flex flex-col justify-between overflow-y-auto space-y-4">
-        {/* Header */}
-        <div className="flex items-start justify-between pb-3 border-b border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-amber-500 flex items-center justify-center text-slate-950 font-black">
-              GL
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-white">GEOLATINA — Perfil y Control de Sesión</h2>
-              <p className="text-xs text-slate-400">Autenticación en tiempo real conectada a Syspro</p>
-            </div>
+    <ModalShell
+      isOpen={true}
+      onClose={onClose}
+      title="Tu cuenta"
+      subtitle="Sesión activa y cambio de usuario"
+      maxWidthClass="max-w-md"
+      icon={<ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />}
+    >
+      <div className="space-y-5">
+        {/* Sesión actual */}
+        <div className="flex items-center gap-3.5 pb-4 border-b border-slate-100 dark:border-slate-800">
+          <div className="w-11 h-11 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 flex items-center justify-center font-semibold text-base shrink-0">
+            {(latinaSession?.nombreCompleto || currentUser.name).charAt(0)}
           </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-white text-lg font-bold p-1 rounded-lg hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+              {latinaSession?.nombreCompleto || currentUser.name}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              {latinaSession?.usuario || currentUser.email}
+              {latinaSession?.sucursal ? ` · ${latinaSession.sucursal}` : ''}
+            </p>
+            <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-0.5">
+              Rol: {latinaSession?.rol || currentUser.role}
+            </p>
+          </div>
         </div>
 
-        {/* Current Active Session Info Card */}
-        <div className="p-3.5 rounded-xl bg-slate-800/80 border border-slate-700 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              Perfil Activo en Plataforma
-            </span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-700/70">
-              {latinaSession?.rol || currentUser.role}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3 pt-1">
-            <div className="w-9 h-9 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center justify-center font-bold text-sm">
-              {(latinaSession?.nombreCompleto || currentUser.name).charAt(0)}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-white truncate">
-                {latinaSession?.nombreCompleto || currentUser.name}
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">
-                Usuario: <span className="font-mono text-amber-300">{latinaSession?.usuario || currentUser.email}</span>
-                {latinaSession?.sucursal && ` · ${latinaSession.sucursal}`}
-              </div>
-            </div>
-          </div>
-
-          {/* Exclusivo dentro del perfil ADMIN y usuario XBRIONES: Acceso directo a Configuraciones de Conexiones TIC */}
-          {isTicAuthorized && (
-            <div className="pt-2.5 mt-2 border-t border-slate-700/80 space-y-2">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-amber-300 font-bold flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-amber-400" />
-                  Área de TIC — Configuración de Conexiones
-                </span>
-                <span className="font-mono text-[10px] text-emerald-300">
-                  Autorizado ({latinaSession?.usuario} · {latinaSession?.rol})
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  openSysConfigModal();
-                }}
-                className="w-full py-2.5 px-3.5 rounded-xl bg-[#0A2540] hover:bg-slate-800 border border-amber-500/50 text-amber-300 text-xs font-bold flex items-center justify-between transition-colors cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <Settings className="w-4 h-4 text-[#F59E0B]" />
-                  <span>⚙️ Abrir Configuraciones de Conexiones TIC / API</span>
-                </span>
-                <span className="text-[10px] text-slate-300">Gestionar →</span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Real Syspro Login / Switch User Form */}
+        {/* Cambiar cuenta */}
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-              Cambiar de Cuenta Corporativa Syspro:
-            </h3>
-            <button
-              type="button"
-              onClick={() => setShowRolesList(!showRolesList)}
-              className="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
-            >
-              <Layers className="w-3 h-3" />
-              <span>{showRolesList ? 'Ocultar Roles' : 'Ver 14 Roles Syspro'}</span>
-            </button>
-          </div>
-
-          {/* Reference list of Syspro roles */}
-          {showRolesList && (
-            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 max-h-36 overflow-y-auto space-y-1 scrollbar-thin">
-              <div className="text-[10px] font-bold text-slate-400 uppercase mb-1">
-                Roles Configurados en Syspro:
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {SYSPRO_CONFIGURED_ROLES.map((r) => (
-                  <div key={r.codigo} className="p-1 rounded bg-slate-900 border border-slate-800 text-[10px] flex items-center justify-between">
-                    <span className="font-mono text-slate-200 truncate">{r.codigo}</span>
-                    <span className="text-[9px] text-amber-400 font-semibold shrink-0 ml-1">N{r.nivel}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+            Cambiar de usuario
+          </h3>
 
           {errorMessage && (
-            <div className="p-2.5 rounded-xl bg-red-950/80 border border-red-700 flex items-start gap-2 text-xs text-red-200">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 flex items-start gap-2 text-xs text-red-700 dark:text-red-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMessage}</span>
             </div>
           )}
 
           <form onSubmit={handleSysproLogin} className="space-y-3">
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">
-                Usuario Syspro
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1">
+                Usuario
               </label>
               <div className="relative">
-                <UserIcon className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  placeholder="Ingrese usuario Syspro"
+                  placeholder="Nombre de usuario"
                   value={usuario}
                   onChange={(e) => setUsuario(e.target.value)}
                   disabled={isLoading}
                   required
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
             </div>
 
             <div>
-              <label className="text-xs font-semibold text-slate-300 block mb-1">
+              <label className="text-xs font-medium text-slate-700 dark:text-slate-300 block mb-1">
                 Contraseña
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="password"
-                  placeholder="Ingrese su contraseña Syspro"
+                  placeholder="Tu contraseña"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   disabled={isLoading}
                   required
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
                 />
               </div>
             </div>
@@ -241,32 +156,37 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition-all shadow-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-70"
+              className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
               {isLoading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Validando en Syspro...</span>
+                  <span>Validando...</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Conectar Cuenta Syspro</span>
+                  <span>Iniciar sesión</span>
                 </>
               )}
             </button>
           </form>
         </div>
 
-        {/* Footer info */}
-        <div className="pt-2 border-t border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
-          <span className="flex items-center gap-1">
-            <Building2 className="w-3.5 h-3.5 text-slate-400" />
-            Industrial Latina S.A.
-          </span>
-          <span>Conexiones TIC: Perfil ADMIN · XBRIONES</span>
-        </div>
+        <ModalDisclosure label={`Ver roles disponibles (${SYSPRO_CONFIGURED_ROLES.length})`}>
+          <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+            {SYSPRO_CONFIGURED_ROLES.map((r) => (
+              <div
+                key={r.codigo}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-xs flex items-center justify-between gap-1"
+              >
+                <span className="text-slate-700 dark:text-slate-200 truncate">{r.codigo}</span>
+                <span className="text-[11px] text-slate-400 shrink-0">N{r.nivel}</span>
+              </div>
+            ))}
+          </div>
+        </ModalDisclosure>
       </div>
-    </div>
+    </ModalShell>
   );
 };

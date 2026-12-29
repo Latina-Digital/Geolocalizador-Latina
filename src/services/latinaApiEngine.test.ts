@@ -6,9 +6,14 @@ import {
   adaptLatinaApiResponse,
   buildApiUrl,
   buildAuthHeaders,
+  buildLoginRequestPayload,
+  extractRealServerErrorMessage,
+  maskApiKeyForDiagnostic,
   authenticateLatinaUser,
+  pingLatinaApiServer,
   buildGoogleMapsScriptUrl,
   saveGoogleMapsApiKeyToSysConfig,
+  saveSysConfig,
   loadSysConfig,
   SYS_CONFIG_STORAGE_KEY,
   LatinaUserSession,
@@ -19,11 +24,15 @@ import {
   buildAndroidCapacitorConfigBundle,
 } from './latinaApiEngine';
 
-test('getDefaultSysConfig initializes live Syspro Users API parameters', () => {
+test('getDefaultSysConfig initializes dynamic Syspro URL with zero-secret defaults', () => {
   const config = getDefaultSysConfig();
-  assert.equal(config.baseUrl, 'http://181.78.203.134:7070');
+  assert.equal(config.baseUrl, '');
   assert.equal(config.authEndpoint, '/api/syspro/users');
-  assert.equal(config.apiKey, 'x7mRjQiJPbKUYECIETn0vNpNIH29ajAI');
+  assert.equal(config.sysproUsersEndpoint, '/api/syspro/users');
+  assert.equal(config.telemetrySyncEndpoint, '/api/ubicaciones/sync');
+  assert.equal(config.telemetryPollIntervalSec, 5);
+  assert.equal(config.apiKey, '');
+  assert.equal(config.windowsInstallerUrl, '');
   assert.equal(config.httpMethod, 'POST');
   assert.equal(config.payloadFormat, 'JSON');
   assert.equal(config.timeoutMs, 10000);
@@ -149,36 +158,73 @@ test('isSessionValid respects configured sessionExpirationHours', () => {
   assert.equal(isSessionValid(expiredSession, config, now), false);
 });
 
-test('authenticateLatinaUser authenticates successfully with real Syspro server', async () => {
-  const config = getDefaultSysConfig();
-  const result = await authenticateLatinaUser(
-    {
-      usuario: 'cyaguachi',
-      password: 'Pa$$w0rd1990*.',
-    },
-    config
-  );
+test('authenticateLatinaUser authenticates cleanly against mocked SYSPRO endpoint response', async () => {
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'https://syspro.example.internal',
+    apiKey: 'unit-test-key',
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify([
+        {
+          nombre: 'CARLOS EDUARDO YAGUACHI',
+          user: 'CYAGUACHI',
+          rol: 'ADMIN',
+          supervisor: '',
+        },
+      ]),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as typeof fetch;
 
-  assert.equal(result.ok, true);
-  assert.ok(result.session);
-  assert.equal(result.session.usuario, 'CYAGUACHI');
-  assert.equal(result.session.rol, 'ADMIN');
-  assert.equal(result.session.nombreCompleto, 'YAGUACHI MENDOZA CARLOS EDUARDO');
+  try {
+    const result = await authenticateLatinaUser(
+      {
+        usuario: 'cyaguachi',
+        password: 'unit-test-password',
+      },
+      config
+    );
+
+    assert.equal(result.ok, true);
+    assert.ok(result.session);
+    assert.equal(result.session.usuario, 'CYAGUACHI');
+    assert.equal(result.session.rol, 'ADMIN');
+    assert.equal(result.session.nombreCompleto, 'CARLOS EDUARDO YAGUACHI');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('authenticateLatinaUser detects empty array [] as invalid credentials', async () => {
-  const config = getDefaultSysConfig();
-  const result = await authenticateLatinaUser(
-    {
-      usuario: 'cyaguachi',
-      password: 'wrong_password_test',
-    },
-    config
-  );
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'https://syspro.example.internal',
+    apiKey: 'unit-test-key',
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
 
-  assert.equal(result.ok, false);
-  assert.ok(result.error);
-  assert.match(result.error, /credenciales/i);
+  try {
+    const result = await authenticateLatinaUser(
+      {
+        usuario: 'cyaguachi',
+        password: 'wrong_password_test',
+      },
+      config
+    );
+
+    assert.equal(result.ok, false);
+    assert.ok(result.error);
+    assert.match(result.error, /credenciales/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('saveGoogleMapsApiKeyToSysConfig stores googleMapsApiKey in geolatina_sys_config and buildGoogleMapsScriptUrl builds exact script URL', () => {
@@ -239,4 +285,254 @@ test('buildAndroidCapacitorConfigBundle generates capacitor.config.json, Android
   assert.match(bundle.mainActivityJava, /AppCompatActivity/);
   assert.match(bundle.mainActivityJava, /ACCESS_FINE_LOCATION/);
 });
+
+test('buildLoginRequestPayload trims user and apiKey, preserves password case, and includes ApiKey + apiKey', () => {
+  const payload = buildLoginRequestPayload({
+    user: '  xbriones  ',
+    pass: 'MiClave$2026',
+    apiKey: '  LATINA-SECRET-9876  ',
+  });
+  assert.deepEqual(payload, {
+    user: 'xbriones',
+    pass: 'MiClave$2026',
+    ApiKey: 'LATINA-SECRET-9876',
+    apiKey: 'LATINA-SECRET-9876',
+  });
+});
+
+test('maskApiKeyForDiagnostic masks secrets without revealing full key', () => {
+  assert.equal(maskApiKeyForDiagnostic(''), 'No configurada');
+  assert.equal(maskApiKeyForDiagnostic('   '), 'No configurada');
+  assert.equal(maskApiKeyForDiagnostic('abc'), '••••');
+  assert.equal(maskApiKeyForDiagnostic('LATINA-SECRET-9876'), '••••9876');
+});
+
+test('extractRealServerErrorMessage extracts real backend messages without masking 401', () => {
+  assert.equal(
+    extractRealServerErrorMessage({ mensaje: 'API Key inválida o expirada' }, undefined, 401),
+    'API Key inválida o expirada'
+  );
+  assert.equal(
+    extractRealServerErrorMessage({ message: 'Unauthorized: invalid X-API-KEY' }, undefined, 401),
+    'Unauthorized: invalid X-API-KEY'
+  );
+  assert.equal(
+    extractRealServerErrorMessage({ title: 'Unauthorized', detail: 'Token rejected' }, undefined, 401),
+    'Token rejected'
+  );
+  assert.equal(
+    extractRealServerErrorMessage(null, '<html><head><title>401.2 - Unauthorized</title></head></html>', 401),
+    '401.2 - Unauthorized'
+  );
+  assert.equal(
+    extractRealServerErrorMessage(null, 'API Key requerida en cuerpo JSON', 401),
+    'API Key requerida en cuerpo JSON'
+  );
+});
+
+test('authenticateLatinaUser sends trimmed ApiKey, apiKey, and X-API-KEY header and retries once in UPPERCASE on HTTP 401', async () => {
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'https://syspro.example.internal/',
+    apiKey: '  KEY-LATINA-4321  ',
+  };
+
+  const calls: Array<{ body: any; headers: Record<string, string> }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    const headers = (init?.headers || {}) as Record<string, string>;
+    calls.push({ body, headers });
+
+    if (calls.length === 1) {
+      return new Response(JSON.stringify({ mensaje: 'Usuario en minúsculas no encontrado' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(
+      JSON.stringify([
+        {
+          nombre: 'XAVIER BRIONES',
+          user: 'XBRIONES',
+          rol: 'ADMIN',
+          supervisor: '',
+        },
+      ]),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const result = await authenticateLatinaUser(
+      {
+        usuario: '  xbriones ',
+        password: 'ExactCasePass!1',
+      },
+      config
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].body.user, 'xbriones');
+    assert.equal(calls[1].body.user, 'XBRIONES');
+    assert.equal(calls[0].body.pass, 'ExactCasePass!1');
+    assert.equal(calls[1].body.pass, 'ExactCasePass!1');
+    assert.equal(calls[0].body.ApiKey, 'KEY-LATINA-4321');
+    assert.equal(calls[0].body.apiKey, 'KEY-LATINA-4321');
+    assert.equal(calls[0].headers['X-API-KEY'], 'KEY-LATINA-4321');
+    assert.equal(calls[0].headers['X-Latina-ApiKey'], 'KEY-LATINA-4321');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('authenticateLatinaUser surfaces real HTTP 401 server message and does not retry when username is already UPPERCASE', async () => {
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'https://syspro.example.internal',
+    apiKey: 'BAD-KEY-0000',
+  };
+
+  let callCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    callCount += 1;
+    return new Response(JSON.stringify({ mensaje: 'API Key inválida para LatinaWebApi' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const result = await authenticateLatinaUser(
+      {
+        usuario: 'XBRIONES',
+        password: 'SomePassword',
+      },
+      config
+    );
+
+    assert.equal(callCount, 1);
+    assert.equal(result.ok, false);
+    assert.equal(result.httpStatus, 401);
+    assert.ok(result.error);
+    assert.match(result.error, /HTTP 401/);
+    assert.match(result.error, /API Key inválida para LatinaWebApi/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('saveSysConfig and loadSysConfig persist trimmed baseUrl, authEndpoint, and apiKey across reload', () => {
+  const store: Record<string, string> = {};
+  const mockStorage = {
+    getItem: (k: string) => store[k] ?? null,
+    setItem: (k: string, v: string) => {
+      store[k] = v;
+    },
+  };
+
+  const base = getDefaultSysConfig();
+  saveSysConfig(
+    {
+      ...base,
+      baseUrl: '  https://api.industriallatina.com:7070/  ',
+      authEndpoint: '  /api/syspro/users  ',
+      apiKey: '  KEY-PERSIST-8899  ',
+    },
+    mockStorage
+  );
+
+  const reloaded = loadSysConfig(mockStorage);
+  assert.equal(reloaded.baseUrl, 'https://api.industriallatina.com:7070');
+  assert.equal(reloaded.authEndpoint, '/api/syspro/users');
+  assert.equal(reloaded.apiKey, 'KEY-PERSIST-8899');
+});
+
+test('pingLatinaApiServer sends ApiKey/apiKey + X-API-KEY and returns diagnostic URL, HTTP code, real message, and masked key', async () => {
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'https://syspro.example.internal',
+    authEndpoint: '/api/syspro/users',
+    apiKey: 'PING-KEY-5678',
+  };
+
+  let capturedBody: any = null;
+  let capturedHeaders: Record<string, string> = {};
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, init?: RequestInit) => {
+    capturedBody = JSON.parse(String(init?.body || '{}'));
+    capturedHeaders = (init?.headers || {}) as Record<string, string>;
+    return new Response(JSON.stringify({ mensaje: 'API Key rechazada por el servidor' }), {
+      status: 401,
+      statusText: 'Unauthorized',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-geolatina-target-url': 'https://syspro.example.internal/api/syspro/users',
+        'x-geolatina-apikey-source': 'client',
+        'x-geolatina-apikey-masked': '****5678',
+      },
+    });
+  }) as typeof fetch;
+
+  try {
+    const diag = await pingLatinaApiServer(config);
+    assert.equal(capturedBody.ApiKey, 'PING-KEY-5678');
+    assert.equal(capturedBody.apiKey, 'PING-KEY-5678');
+    assert.equal(capturedHeaders['X-API-KEY'], 'PING-KEY-5678');
+    assert.equal(diag.ok, false);
+    assert.equal(diag.httpStatus, 401);
+    assert.equal(diag.resolvedTargetUrl, 'https://syspro.example.internal/api/syspro/users');
+    assert.equal(diag.realServerMessage, 'API Key rechazada por el servidor');
+    assert.equal(diag.apiKeyPresent, true);
+    assert.equal(diag.apiKeyMasked, '****5678');
+    assert.equal(diag.apiKeySource, 'client');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('pingLatinaApiServer interprets structured HTTP 200 unreachable probe response cleanly without false ok', async () => {
+  const config = {
+    ...getDefaultSysConfig(),
+    baseUrl: 'http://181.78.203.134:7070',
+    authEndpoint: '/api/syspro/users',
+    apiKey: 'PING-KEY-9999',
+  };
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        ok: false,
+        reachable: false,
+        code: 'SYSPRO_UNREACHABLE',
+        upstreamStatus: 502,
+        error: 'No se pudo conectar con el servidor Syspro.',
+      }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-geolatina-target-url': 'http://181.78.203.134:7070/api/syspro/users',
+          'x-geolatina-apikey-source': 'client',
+          'x-geolatina-apikey-masked': '****9999',
+        },
+      }
+    )) as typeof fetch;
+
+  try {
+    const diag = await pingLatinaApiServer(config);
+    assert.equal(diag.ok, false);
+    assert.equal(diag.serverReachable, false);
+    assert.equal(diag.networkError, true);
+    assert.equal(diag.httpStatus, 502);
+    assert.ok(diag.realServerMessage);
+    assert.match(diag.realServerMessage, /No se pudo conectar/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 

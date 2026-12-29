@@ -29,20 +29,23 @@ import {
   Settings,
 } from 'lucide-react';
 import { AgentRealTimeState } from '../types';
-import { INITIAL_USERS } from '../data/mockData';
 import {
   DetailedStreetStepPoint,
   filterAgentsBySupervisorForHud,
-  resolveExecutiveVitalTelemetry,
 } from '../utils/googleMapsRouting';
 import {
   LiveTrajectoryNode,
   computeTrajectoryVitalMetrics,
 } from '../services/liveTrajectoryTracker';
+import {
+  normalizeFleetUserKey,
+  resolveUnifiedFleetTelemetry,
+} from '../services/liveLocationService';
 import { HudTelemetryStatsPanel } from './HudTelemetryStatsPanel';
 import { formatMinutesToHuman } from '../utils/geoCalculations';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import { canUserAccessTicConfig } from '../services/latinaApiEngine';
+import { NetworkStatusBadge } from './DeviceBatteryBadge';
 
 export interface MapLiveTelemetrySnapshot {
   trajectoryCheckpoints: LiveTrajectoryNode[];
@@ -99,50 +102,191 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
   onChangeDateFilter,
   totalFraudAlertsForAgent,
 }) => {
-  const { user: latinaSession, openSysConfigModal } = useGeoLatinaSystem();
+  const {
+    user: latinaSession,
+    managedUsers,
+    liveFleetByUser,
+    deviceTelemetrySnapshot,
+    openSysConfigModal,
+  } = useGeoLatinaSystem();
   const [isHudCollapsed, setIsHudCollapsed] = useState(false);
   const [selectedHudSupervisorId, setSelectedHudSupervisorId] = useState<string>('ALL');
 
   const browserIsOnline = telemetrySnapshot?.hardwareStatus.browserIsOnline ?? true;
   const wakeLockActive = telemetrySnapshot?.hardwareStatus.wakeLockActive ?? false;
-  const hardwareBattery = useMemo(() => {
-    if (telemetrySnapshot?.hardwareStatus.batteryPercent == null) return null;
-    return {
-      levelPercent: telemetrySnapshot.hardwareStatus.batteryPercent,
-      isCharging: telemetrySnapshot.hardwareStatus.isCharging,
-    };
-  }, [telemetrySnapshot?.hardwareStatus]);
 
-  // Listado de Supervisores Regionales y Ejecutivos asignados a cada Supervisor
+  const resolveAgentUserKey = useCallback(
+    (ag: AgentRealTimeState): string => {
+      const fromId = normalizeFleetUserKey(ag.user.id);
+      if (fromId && liveFleetByUser[fromId]) return fromId;
+      const fromEmail = normalizeFleetUserKey((ag.user.email || '').split('@')[0]);
+      if (fromEmail && liveFleetByUser[fromEmail]) return fromEmail;
+      const nameLower = (ag.user.name || '').trim().toLowerCase();
+      const matchedManaged = (managedUsers || []).find(
+        (u) =>
+          normalizeFleetUserKey(u.usuario) === fromId ||
+          normalizeFleetUserKey(u.usuario) === fromEmail ||
+          (nameLower && (u.nombreCompleto || '').trim().toLowerCase() === nameLower)
+      );
+      if (matchedManaged) return normalizeFleetUserKey(matchedManaged.usuario);
+      return fromId || fromEmail;
+    },
+    [liveFleetByUser, managedUsers]
+  );
+
+  // Fuente única de estado vital para TODOS los ejecutivos (Mapa, Jerarquía y HUD 100% alineados)
+  const resolveUnifiedAgentVital = useCallback(
+    (ag: AgentRealTimeState) => {
+      const uKey = resolveAgentUserKey(ag);
+      const liveRec = uKey ? liveFleetByUser[uKey] : undefined;
+      const managedMatch = uKey
+        ? (managedUsers || []).find((u) => normalizeFleetUserKey(u.usuario) === uKey)
+        : undefined;
+      const unified = resolveUnifiedFleetTelemetry(liveRec);
+
+      const isSelfLoggedUser =
+        Boolean(latinaSession?.usuario) &&
+        normalizeFleetUserKey(latinaSession?.usuario) === uKey;
+
+      const batteryPercent =
+        liveRec
+          ? unified.battery
+          : isSelfLoggedUser && deviceTelemetrySnapshot.bateria !== null
+          ? deviceTelemetrySnapshot.bateria
+          : managedMatch?.batteryLevel ?? null;
+      const isCharging =
+        liveRec
+          ? Boolean(unified.isCharging)
+          : isSelfLoggedUser
+          ? Boolean(deviceTelemetrySnapshot.cargando)
+          : Boolean(managedMatch?.batteryCharging);
+
+      const deviceHint = `${
+        liveRec?.tipoDispositivo || managedMatch?.deviceType || (isSelfLoggedUser ? deviceTelemetrySnapshot.tipoDispositivo : '')
+      } ${
+        liveRec?.dispositivo || managedMatch?.deviceLabel || (isSelfLoggedUser ? deviceTelemetrySnapshot.dispositivo : '')
+      }`.toLowerCase();
+      const isIosDevice = /iphone|ipad|ipod|ios|safari/.test(deviceHint);
+      const batteryLabel =
+        batteryPercent !== null
+          ? `${batteryPercent}%${isCharging ? ' ⚡' : ''}`
+          : isIosDevice
+          ? 'N/D (iOS)'
+          : 'N/D';
+
+      const batterySeverity: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNKNOWN' =
+        batteryPercent === null
+          ? 'UNKNOWN'
+          : batteryPercent >= 50
+          ? 'HIGH'
+          : batteryPercent >= 20
+          ? 'MEDIUM'
+          : 'LOW';
+
+      const isOnline = Boolean(browserIsOnline) && unified.isLive;
+      const statusLabel = isOnline ? unified.statusLabel : 'Fuera de línea';
+      const activityBadge = isOnline ? unified.statusLabel : 'Sin reporte activo';
+      const reportAgeLabel = liveRec ? unified.reportAgeLabel : 'Sin reporte GPS';
+
+      const networkType = liveRec
+        ? unified.networkType
+        : isSelfLoggedUser
+        ? deviceTelemetrySnapshot.tipoRed
+        : managedMatch?.networkType ?? 'DESCONOCIDO';
+      const networkDetail = liveRec
+        ? unified.networkDetail
+        : isSelfLoggedUser
+        ? deviceTelemetrySnapshot.detalleRed
+        : managedMatch?.networkDetail ?? null;
+
+      return {
+        userKey: uKey,
+        batteryPercent,
+        batteryLabel,
+        isCharging,
+        batterySeverity,
+        networkType,
+        networkDetail,
+        isOnline,
+        statusLabel,
+        activityBadge,
+        reportAgeLabel,
+        speedKmh: unified.speedKmh,
+        secondsAgo: unified.secondsAgo,
+      };
+    },
+    [
+      resolveAgentUserKey,
+      liveFleetByUser,
+      managedUsers,
+      latinaSession?.usuario,
+      deviceTelemetrySnapshot,
+      browserIsOnline,
+    ]
+  );
+
+  // Listado de Supervisores reales desde SYSPRO y Ejecutivos asignados a cada Supervisor
   const hudSupervisorsList = useMemo(() => {
-    const supervisors = INITIAL_USERS.filter((u) => u.role === 'SUPERVISOR_REGIONAL');
+    const supervisors = (managedUsers || []).filter(
+      (u) => u.assignedProfileId === 'SUPERVISOR_ZONA' || u.hierarchyLevel === 2
+    );
     return supervisors.map((sup) => {
-      const assignedAgents = allAgents.filter((ag) => ag.user.supervisorId === sup.id);
+      const supKey = normalizeFleetUserKey(sup.usuario);
+      const supName = (sup.nombreCompleto || sup.usuario).trim().toLowerCase();
+      const assignedAgents = allAgents.filter((ag) => {
+        const supRef = normalizeFleetUserKey(ag.user.supervisorId);
+        const supRefRaw = (ag.user.supervisorId || '').trim().toLowerCase();
+        return (supKey && supRef === supKey) || (supName && supRefRaw === supName);
+      });
       const onlineCount = assignedAgents.filter(
-        (ag) => resolveExecutiveVitalTelemetry(ag, null, browserIsOnline).isOnline
+        (ag) => resolveUnifiedAgentVital(ag).isOnline
       ).length;
       return {
-        supervisor: sup,
+        supervisor: {
+          id: `syspro-${sup.usuario.trim().toLowerCase()}`,
+          name: sup.nombreCompleto || sup.usuario,
+          zone: sup.zona || sup.sucursal || 'Nacional',
+          role: 'SUPERVISOR_REGIONAL' as const,
+        },
         totalExecutives: assignedAgents.length,
         onlineExecutives: onlineCount,
       };
     });
-  }, [allAgents, browserIsOnline]);
+  }, [managedUsers, allAgents, resolveUnifiedAgentVital]);
 
-  // Ejecutivos filtrados abajo según el Supervisor activo en el HUD
+  // Ejecutivos filtrados abajo según el Supervisor activo en el HUD (usuarios en vivo primero)
   const hudFilteredAgents = useMemo(() => {
-    const list =
+    const baseList =
       allAgents.length > 0
-        ? filterAgentsBySupervisorForHud(allAgents, selectedHudSupervisorId)
+        ? selectedHudSupervisorId === 'ALL'
+          ? allAgents
+          : allAgents.filter((ag) => {
+              const targetSup = normalizeFleetUserKey(selectedHudSupervisorId);
+              return (
+                normalizeFleetUserKey(ag.user.supervisorId) === targetSup ||
+                ag.user.supervisorId === selectedHudSupervisorId
+              );
+            })
         : [selectedAgent];
-    return list.length > 0 ? list : [selectedAgent];
-  }, [allAgents, selectedHudSupervisorId, selectedAgent]);
+    const nonEmpty = baseList.length > 0 ? [...baseList] : [selectedAgent];
+    nonEmpty.sort((a, b) => {
+      const va = resolveUnifiedAgentVital(a);
+      const vb = resolveUnifiedAgentVital(b);
+      if (va.isOnline !== vb.isOnline) return va.isOnline ? -1 : 1;
+      if (va.secondsAgo !== vb.secondsAgo) return va.secondsAgo - vb.secondsAgo;
+      return (a.user.name || '').localeCompare(b.user.name || '', 'es');
+    });
+    return nonEmpty;
+  }, [allAgents, selectedHudSupervisorId, selectedAgent, resolveUnifiedAgentVital]);
 
   const handleSelectHudSupervisor = useCallback(
     (supervisorId: string) => {
       setSelectedHudSupervisorId(supervisorId);
       if (supervisorId !== 'ALL' && onSelectAgent) {
-        const matchingAgents = filterAgentsBySupervisorForHud(allAgents, supervisorId);
+        const targetSup = normalizeFleetUserKey(supervisorId);
+        const matchingAgents = filterAgentsBySupervisorForHud(allAgents, supervisorId).length > 0
+          ? filterAgentsBySupervisorForHud(allAgents, supervisorId)
+          : allAgents.filter((ag) => normalizeFleetUserKey(ag.user.supervisorId) === targetSup);
         if (
           matchingAgents.length > 0 &&
           !matchingAgents.some((ag) => ag.user.id === selectedAgent.user.id)
@@ -154,17 +298,11 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
     [allAgents, onSelectAgent, selectedAgent.user.id]
   );
 
-  // Telemetría vital del ejecutivo actualmente seleccionado
-  const activeExecutiveVital = useMemo(() => {
-    const loggedName = (latinaSession?.nombreCompleto || '').trim().toLowerCase();
-    const isCurrentLoggedDevice =
-      loggedName.length > 2 && selectedAgent.user.name.toLowerCase().includes(loggedName);
-    return resolveExecutiveVitalTelemetry(
-      selectedAgent,
-      isCurrentLoggedDevice ? hardwareBattery : null,
-      browserIsOnline
-    );
-  }, [selectedAgent, latinaSession, hardwareBattery, browserIsOnline]);
+  // Telemetría vital del ejecutivo actualmente seleccionado (desde fuente única liveFleetByUser)
+  const activeExecutiveVital = useMemo(
+    () => resolveUnifiedAgentVital(selectedAgent),
+    [selectedAgent, resolveUnifiedAgentVital]
+  );
 
   const trajectoryCheckpoints = useMemo<LiveTrajectoryNode[]>(() => {
     return telemetrySnapshot?.trajectoryCheckpoints || [];
@@ -177,13 +315,13 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
     const fallback = computeTrajectoryVitalMetrics(trajectoryCheckpoints);
     return {
       ...fallback,
-      totalDistanceKm: Math.max(fallback.totalDistanceKm, selectedAgent.todayKm || 28.6),
+      totalDistanceKm: Math.max(fallback.totalDistanceKm, Number(selectedAgent.todayKm) || 0),
     };
   }, [telemetrySnapshot?.trajectoryVitalMetrics, trajectoryCheckpoints, selectedAgent.todayKm]);
 
   const roadDurationMinutes =
     telemetrySnapshot?.roadStats.roadDurationMinutes ||
-    Math.max(45, trajectoryVitalMetrics.movingMinutes + trajectoryVitalMetrics.stoppedMinutes);
+    (trajectoryVitalMetrics.movingMinutes + trajectoryVitalMetrics.stoppedMinutes);
 
   const completedVisitsCount = selectedAgent.visits.filter((v) => v.status === 'completada').length;
   const playbackProgress = telemetrySnapshot?.playbackProgress;
@@ -224,8 +362,13 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
               </strong>
               <span>·</span>
               <span className="font-mono text-amber-700 dark:text-amber-300 font-semibold tabular-nums">
-                {activeExecutiveVital.batteryPercent}%
+                {activeExecutiveVital.batteryLabel}
               </span>
+              <NetworkStatusBadge
+                compact
+                tipoRed={activeExecutiveVital.networkType}
+                detalleRed={activeExecutiveVital.networkDetail}
+              />
             </span>
           </div>
         </div>
@@ -334,7 +477,7 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                 <span>2. Ejecutivos del Supervisor</span>
               </label>
               <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                {hudFilteredAgents.length} activos
+                {hudFilteredAgents.filter((ag) => resolveUnifiedAgentVital(ag).isOnline).length}/{hudFilteredAgents.length} en vivo
               </span>
             </div>
 
@@ -346,10 +489,10 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                 className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-900 dark:text-white font-semibold focus:border-emerald-500 focus:outline-none"
               >
                 {hudFilteredAgents.map((ag) => {
-                  const vital = resolveExecutiveVitalTelemetry(ag, null, browserIsOnline);
+                  const vital = resolveUnifiedAgentVital(ag);
                   return (
                     <option key={ag.user.id} value={ag.user.id}>
-                      {ag.user.name} — {vital.statusLabel} ({vital.batteryPercent}%)
+                      {ag.user.name} — {vital.statusLabel} ({vital.batteryLabel})
                     </option>
                   );
                 })}
@@ -359,16 +502,16 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
             <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
               {hudFilteredAgents.map((ag) => {
                 const isCurrentExec = ag.user.id === selectedAgent.user.id;
-                const vital = isCurrentExec
-                  ? activeExecutiveVital
-                  : resolveExecutiveVitalTelemetry(ag, null, browserIsOnline);
+                const vital = resolveUnifiedAgentVital(ag);
 
                 const batteryColorClass =
                   vital.batterySeverity === 'HIGH'
                     ? 'text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40'
                     : vital.batterySeverity === 'MEDIUM'
                     ? 'text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/40'
-                    : 'text-red-700 dark:text-red-400 border-red-200 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40';
+                    : vital.batterySeverity === 'LOW'
+                    ? 'text-red-700 dark:text-red-400 border-red-200 dark:border-red-500/40 bg-red-50 dark:bg-red-950/40'
+                    : 'text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800';
 
                 const batteryBarColor =
                   vital.batterySeverity === 'HIGH'
@@ -393,7 +536,7 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                         <span
                           className={`w-2 h-2 rounded-full shrink-0 ${
                             vital.isOnline
-                              ? 'bg-emerald-500'
+                              ? 'bg-emerald-500 animate-pulse'
                               : 'bg-slate-400'
                           }`}
                         />
@@ -403,6 +546,11 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        <NetworkStatusBadge
+                          compact
+                          tipoRed={vital.networkType}
+                          detalleRed={vital.networkDetail}
+                        />
                         <span
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-semibold border ${
                             vital.isOnline
@@ -420,20 +568,22 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
 
                         <div
                           className={`flex items-center gap-1 px-1.5 py-0.5 rounded-md border font-mono text-[10px] font-bold tabular-nums ${batteryColorClass}`}
-                          title={`Nivel de batería reportado: ${vital.batteryPercent}%`}
+                          title={`Nivel de batería reportado: ${vital.batteryLabel}`}
                         >
                           {vital.isCharging ? (
                             <BatteryCharging className="w-2.5 h-2.5" />
                           ) : (
                             <Battery className="w-2.5 h-2.5" />
                           )}
-                          <span>{vital.batteryPercent}%</span>
-                          <div className="w-4 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full ${batteryBarColor}`}
-                              style={{ width: `${vital.batteryPercent}%` }}
-                            />
-                          </div>
+                          <span>{vital.batteryLabel}</span>
+                          {vital.batteryPercent !== null && (
+                            <div className="w-4 h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full ${batteryBarColor}`}
+                                style={{ width: `${vital.batteryPercent}%` }}
+                              />
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -441,9 +591,11 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                     <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 pl-3.5">
                       <span className="truncate">
                         {ag.user.zone} ·{' '}
-                        <strong className="text-slate-700 dark:text-slate-200">{vital.activityBadge}</strong>
+                        <strong className="text-slate-700 dark:text-slate-200">
+                          {vital.isOnline ? `${vital.speedKmh} km/h` : vital.activityBadge}
+                        </strong>
                       </span>
-                      <span className="font-mono">{ag.lastPing}</span>
+                      <span className="font-mono">{vital.reportAgeLabel}</span>
                     </div>
                   </button>
                 );
@@ -594,15 +746,11 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
                 </span>
               </span>
               <span className="font-mono text-slate-600 dark:text-slate-300">
-                {hardwareBattery ? (
-                  <>
-                    Bat:{' '}
-                    <strong className="text-amber-600 dark:text-amber-400">{hardwareBattery.levelPercent}%</strong> ·{' '}
-                  </>
-                ) : null}
+                Bat:{' '}
+                <strong className="text-amber-600 dark:text-amber-400">{activeExecutiveVital.batteryLabel}</strong> ·{' '}
                 GPS:{' '}
-                <strong className="text-emerald-600 dark:text-emerald-400 uppercase">
-                  {selectedAgent.gpsSignal}
+                <strong className={activeExecutiveVital.isOnline ? 'text-emerald-600 dark:text-emerald-400 uppercase' : 'text-slate-500 dark:text-slate-400 uppercase'}>
+                  {activeExecutiveVital.isOnline ? selectedAgent.gpsSignal : 'SIN SEÑAL'}
                 </strong>
               </span>
             </div>
@@ -659,23 +807,12 @@ export const LiveVitalControlHudPanel: React.FC<LiveVitalControlHudPanelProps> =
             </div>
           </div>
 
-          {/* Acceso directo a Configuración TIC */}
+          {/* Pie informativo del trazado */}
           <div className="pt-1 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px]">
             <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1">
               <Activity className="w-3 h-3 text-emerald-500" />
               <span>Trazado vial calle a calle</span>
             </span>
-            {canUserAccessTicConfig(latinaSession) && (
-              <button
-                type="button"
-                onClick={openSysConfigModal}
-                className="text-amber-600 dark:text-amber-400 hover:underline font-semibold flex items-center gap-1 cursor-pointer"
-                title="Configuración de Conexiones — Área de TIC"
-              >
-                <Settings className="w-3 h-3" />
-                <span>TIC</span>
-              </button>
-            )}
           </div>
         </div>
       )}

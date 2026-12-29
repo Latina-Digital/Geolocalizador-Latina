@@ -2,63 +2,58 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Módulo 6: Estudio de Diseño y Estructura para el Administrador (UI Builder)
- * "🎨 Personalizar Plataforma (Diseño y Estructura)"
- * Exclusivo para rol ADMINISTRADOR / SISTEMAS (Nivel 4).
- * Guarda en localStorage bajo la llave `geolatina_ui_config` y aplica variables CSS (:root) en vivo.
+ * Personalización de apariencia, marca y estructura de la plataforma.
  */
 
 import React, { useState, useEffect } from 'react';
 import {
   GeoLatinaUiConfig,
+  CustomRegistrationField,
   DashboardBlockId,
-  moveBlockInOrder,
 } from '../services/uiConfigEngine';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import { IndustrialLatinaLogoWall } from './IndustrialLatinaLogoWall';
+import { ModalShell } from './ui/OverlayPrimitives';
 import {
   Palette,
   Layout,
-  X,
-  CheckCircle2,
+  Sparkles,
+  RotateCcw,
+  Download,
   ArrowUp,
   ArrowDown,
   Plus,
   Trash2,
-  Download,
-  RotateCcw,
+  CheckCircle2,
   Upload,
-  Sparkles,
   SlidersHorizontal,
 } from 'lucide-react';
 
 const BLOCK_LABELS: Record<DashboardBlockId, string> = {
-  KPIS_RESUMEN: '📊 Panel de Estadísticas e Indicadores (KPIs Globales)',
-  MAPA_Y_OPERACIONES: '🗺️ Mapa Satelital en Tiempo Real y Panel de Rutas/Geocercas',
-  ALERTAS_RECIENTES: '🚨 Bloque de Alertas de Ubicación y Telemetría',
-  RESUMEN_BITACORA: '📋 Tabla Resumen de Registros de Bitácora Diaria',
+  KPIS_RESUMEN: 'Indicadores principales',
+  MAPA_Y_OPERACIONES: 'Mapa interactivo y operaciones',
+  ALERTAS_RECIENTES: 'Alertas y notificaciones',
+  RESUMEN_BITACORA: 'Lista de visitas y bitácora',
 };
 
 export const AdminUiBuilderModal: React.FC = () => {
   const {
+    user,
+    activePermissions,
     isSuperAdminXbriones,
     uiConfig,
+    updateUiConfig,
+    resetUiConfigToDefaults,
     isUiBuilderOpen,
     closeUiBuilderModal,
     openRolePermissionsDrawer,
-    updateUiConfig,
-    resetUiConfigToDefaults,
-    recordAuditAction,
   } = useGeoLatinaSystem();
 
-  const [activeTab, setActiveTab] = useState<'marca' | 'estructura'>('marca');
   const [draft, setDraft] = useState<GeoLatinaUiConfig>(uiConfig);
+  const [activeTab, setActiveTab] = useState<'marca' | 'estructura'>('marca');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
-
-  // New custom field inputs
   const [newFieldLabel, setNewFieldLabel] = useState('');
   const [newFieldPlaceholder, setNewFieldPlaceholder] = useState('');
-  const [newFieldRequired, setNewFieldRequired] = useState(false);
 
   useEffect(() => {
     if (isUiBuilderOpen) {
@@ -67,55 +62,45 @@ export const AdminUiBuilderModal: React.FC = () => {
     }
   }, [isUiBuilderOpen, uiConfig]);
 
-  // Controlado por permisos dinámicos en contexto (activePermissions.editorPlataforma)
-  if (!isUiBuilderOpen) {
+  if (!isUiBuilderOpen || !user || !activePermissions.editorPlataforma) {
     return null;
   }
 
   const handleApplyLive = (e: React.FormEvent) => {
     e.preventDefault();
     updateUiConfig(draft);
-    recordAuditAction({
-      eventType: 'CONFIG_SISTEMA',
-      alertState: 'NORMAL',
-      detail: `Administrador aplicó cambios en vivo en Estudio de Diseño y Estructura (geolatina_ui_config).`,
-    });
-    setStatusBanner('Cambios aplicados en vivo (:root CSS y estructura) y guardados en geolatina_ui_config.');
+    setStatusBanner('Cambios aplicados correctamente.');
     setTimeout(() => setStatusBanner(null), 4000);
   };
 
-  const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const base64 = String(ev.target?.result || '');
-      setDraft({ ...draft, logoUrlOrBase64: base64 });
-    };
-    reader.readAsDataURL(file);
-  };
+  const handleMoveBlock = (blockId: DashboardBlockId, direction: 'UP' | 'DOWN') => {
+    const idx = draft.dashboardBlocksOrder.indexOf(blockId);
+    if (idx < 0) return;
+    const targetIdx = direction === 'UP' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= draft.dashboardBlocksOrder.length) return;
 
-  const handleMoveBlock = (blockId: DashboardBlockId, dir: 'UP' | 'DOWN') => {
-    const nextOrder = moveBlockInOrder(draft.dashboardBlocksOrder, blockId, dir);
-    setDraft({ ...draft, dashboardBlocksOrder: nextOrder });
+    const updated = [...draft.dashboardBlocksOrder];
+    const [removed] = updated.splice(idx, 1);
+    updated.splice(targetIdx, 0, removed);
+    setDraft({ ...draft, dashboardBlocksOrder: updated });
   };
 
   const handleAddCustomField = () => {
-    if (!newFieldLabel.trim()) return;
-    const nextField = {
+    const label = newFieldLabel.trim();
+    if (!label) return;
+    const field: CustomRegistrationField = {
       id: `cf-${Date.now()}`,
-      label: newFieldLabel.trim(),
-      placeholder: newFieldPlaceholder.trim() || 'Ingrese valor...',
-      required: newFieldRequired,
-      type: 'text' as const,
+      label,
+      type: 'text',
+      required: false,
+      placeholder: newFieldPlaceholder.trim() || `Ingrese ${label}...`,
     };
     setDraft({
       ...draft,
-      customFormFields: [...draft.customFormFields, nextField],
+      customFormFields: [...draft.customFormFields, field],
     });
     setNewFieldLabel('');
     setNewFieldPlaceholder('');
-    setNewFieldRequired(false);
   };
 
   const handleRemoveCustomField = (id: string) => {
@@ -125,535 +110,547 @@ export const AdminUiBuilderModal: React.FC = () => {
     });
   };
 
+  const handleLogoFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      if (ev.target?.result) {
+        setDraft((prev) => ({ ...prev, logoUrlOrBase64: String(ev.target?.result) }));
+        setStatusBanner('Logo cargado. Haz clic en "Aplicar cambios" para guardarlo.');
+        setTimeout(() => setStatusBanner(null), 4000);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
   const handleExportTemplateJson = () => {
-    const blob = new Blob([JSON.stringify(draft, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(draft, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `geolatina_ui_template_${new Date().toISOString().split('T')[0]}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `geolatina_plantilla_ui_${new Date().toISOString().split('T')[0]}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    setStatusBanner('Plantilla de Diseño (.JSON) exportada correctamente.');
+    setStatusBanner('Plantilla exportada correctamente.');
     setTimeout(() => setStatusBanner(null), 3500);
   };
 
   const handleRestoreDefaults = () => {
     const restored = resetUiConfigToDefaults();
     setDraft(restored);
-    setStatusBanner('Diseño y estructura originales restaurados.');
+    setStatusBanner('Diseño original restaurado.');
     setTimeout(() => setStatusBanner(null), 3500);
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="admin-ui-builder-title"
-    >
-      <div className="geo-modal-fullviewport bg-[#1E293B] border border-slate-700 rounded-2xl w-[96vw] max-w-[96vw] h-[92dvh] max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="bg-[#0A2540] px-5 py-4 border-b border-slate-700 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-              <Palette className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 id="admin-ui-builder-title" className="text-base sm:text-lg font-bold text-white">
-                🎨 Personalizar Plataforma (Diseño y Estructura)
-              </h2>
-              <p className="text-xs text-slate-300">
-                Estudio Exclusivo para Rol ADMINISTRADOR · Variables `:root` en vivo y persistencia `geolatina_ui_config`
-              </p>
-            </div>
-          </div>
+  const inputClass =
+    'w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500';
 
-          <div className="flex items-center gap-2 shrink-0">
-            {isSuperAdminXbriones && (
-              <button
-                type="button"
-                data-testid="uibuilder-open-role-perms-btn"
-                onClick={() => {
-                  closeUiBuilderModal();
-                  openRolePermissionsDrawer();
-                }}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>Permisos por Perfil (En Vivo)</span>
-              </button>
-            )}
+  return (
+    <ModalShell
+      isOpen={isUiBuilderOpen}
+      onClose={closeUiBuilderModal}
+      title="Personalizar plataforma"
+      subtitle="Ajusta colores, logotipo y estructura del tablero"
+      maxWidthClass="max-w-3xl"
+      icon={<Palette className="w-5 h-5 text-amber-600 dark:text-amber-400" />}
+      headerActions={
+        isSuperAdminXbriones ? (
+          <button
+            type="button"
+            data-testid="uibuilder-open-role-perms-btn"
+            onClick={() => {
+              closeUiBuilderModal();
+              openRolePermissionsDrawer();
+            }}
+            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Permisos por perfil</span>
+          </button>
+        ) : undefined
+      }
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={closeUiBuilderModal}
-              aria-label="Cerrar Personalizar Plataforma"
-              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+              onClick={handleExportTemplateJson}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <X className="w-5 h-5" />
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRestoreDefaults}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-600 hover:text-rose-700 dark:text-slate-300 dark:hover:text-rose-300 text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restaurar</span>
             </button>
           </div>
-        </div>
 
-        {/* Tabs */}
-        <div className="bg-[#0F172A] px-5 border-b border-slate-800 grid grid-cols-2 gap-2 shrink-0">
+          <button
+            type="submit"
+            form="ui-builder-form"
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Aplicar cambios</span>
+          </button>
+        </div>
+      }
+    >
+      <form id="ui-builder-form" onSubmit={handleApplyLive} className="space-y-5">
+        {/* Pestañas */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
           <button
             type="button"
             onClick={() => setActiveTab('marca')}
-            className={`py-3 text-xs font-bold border-b-2 flex items-center justify-center gap-2 transition-colors ${
+            className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'marca'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-white'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Palette className="w-4 h-4" />
-            <span>A. Diseño Visual, Marca y Colores (:root)</span>
+            <Palette className="w-3.5 h-3.5" />
+            <span>Apariencia y marca</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('estructura')}
-            className={`py-3 text-xs font-bold border-b-2 flex items-center justify-center gap-2 transition-colors ${
+            className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'estructura'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-white'
+                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Layout className="w-4 h-4" />
-            <span>B. Estructura, Bloques y Campos Personalizados</span>
+            <Layout className="w-3.5 h-3.5" />
+            <span>Estructura y campos</span>
           </button>
         </div>
 
         {statusBanner && (
-          <div className="bg-emerald-950/90 border-b border-emerald-700 px-6 py-2.5 text-xs text-emerald-200 flex items-center gap-2 shrink-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>{statusBanner}</span>
           </div>
         )}
 
-        <form onSubmit={handleApplyLive} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
-          {/* TAB A: DISEÑO VISUAL Y MARCA */}
-          {activeTab === 'marca' && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label htmlFor="ui-app-title" className="block text-xs font-semibold text-slate-200 mb-1">
-                    Nombre / Título de la Aplicación
-                  </label>
-                  <input
-                    id="ui-app-title"
-                    type="text"
-                    value={draft.appTitle}
-                    onChange={(e) => setDraft({ ...draft, appTitle: e.target.value })}
-                    className="w-full bg-[#0F172A] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="ui-app-subtitle" className="block text-xs font-semibold text-slate-200 mb-1">
-                    Subtítulo Corporativo
-                  </label>
-                  <input
-                    id="ui-app-subtitle"
-                    type="text"
-                    value={draft.appSubtitle}
-                    onChange={(e) => setDraft({ ...draft, appSubtitle: e.target.value })}
-                    className="w-full bg-[#0F172A] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"
-                  />
-                </div>
+        {/* TAB A: APARIENCIA Y MARCA */}
+        {activeTab === 'marca' && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div>
+                <label
+                  htmlFor="ui-app-title"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Nombre de la aplicación
+                </label>
+                <input
+                  id="ui-app-title"
+                  type="text"
+                  value={draft.appTitle}
+                  onChange={(e) => setDraft({ ...draft, appTitle: e.target.value })}
+                  className={inputClass}
+                />
               </div>
 
-              {/* Logo Oficial INDUSTRIAL LATINA (URL o Carga en Base64 para Login y Cabecera) */}
-              <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <label htmlFor="ui-logo-url" className="block text-xs font-bold text-white">
-                      Logo Oficial INDUSTRIAL LATINA — Pantalla de Login y Cabecera (URL o Base64)
-                    </label>
-                    <p className="text-[11px] text-slate-400">
-                      Suba o fije la imagen oficial corporativa en Base64/URL. Si está vacío, se muestra el emblema vectorial 3D oficial con su eslogan inalterable.
-                    </p>
-                  </div>
-                  {draft.logoUrlOrBase64 && (
-                    <button
-                      type="button"
-                      onClick={() => setDraft({ ...draft, logoUrlOrBase64: '' })}
-                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-[11px] font-semibold cursor-pointer"
-                    >
-                      Usar Respaldo Vectorial SVG 3D
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    id="ui-logo-url"
-                    type="text"
-                    value={draft.logoUrlOrBase64}
-                    onChange={(e) => setDraft({ ...draft, logoUrlOrBase64: e.target.value })}
-                    placeholder="https://... o suba la imagen oficial en Base64"
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono"
-                  />
-                  <label className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Subir Imagen Oficial (Base64)</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleLogoFileUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-
-                {/* Vista previa en vivo del muro arquitectónico de Login */}
-                <div className="rounded-xl bg-[#1B2A3A] border border-slate-700/80 p-4 flex items-center justify-center overflow-hidden">
-                  <IndustrialLatinaLogoWall
-                    customLogoUrlOrBase64={draft.logoUrlOrBase64}
-                    compact
-                  />
-                </div>
-              </div>
-
-              {/* Paleta de Colores en Vivo (:root) */}
-              <div className="space-y-2.5">
-                <h4 className="text-xs font-bold text-white">
-                  Paleta de Colores Corporativa Aplicada en `:root`
-                </h4>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {[
-                    { key: 'primaryColor', label: 'Color Primario Corporativo' },
-                    { key: 'secondaryColor', label: 'Color Secundario / Dorado' },
-                    { key: 'accentRedColor', label: 'Acento / Rojo Corporativo' },
-                    { key: 'pageBgColor', label: 'Fondo de Página' },
-                    { key: 'cardBgColor', label: 'Fondo de Tarjetas' },
-                    { key: 'textColor', label: 'Color de Texto Principal' },
-                  ].map((item) => (
-                    <div
-                      key={item.key}
-                      className="bg-[#0F172A] border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-semibold text-slate-200 truncate">
-                          {item.label}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-400">
-                          {(draft as any)[item.key]}
-                        </div>
-                      </div>
-                      <input
-                        type="color"
-                        aria-label={item.label}
-                        value={(draft as any)[item.key]}
-                        onChange={(e) => setDraft({ ...draft, [item.key]: e.target.value })}
-                        className="w-8 h-8 rounded cursor-pointer border border-slate-600 bg-transparent shrink-0"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Tipografía, Tamaño Base y Radio de Bordes */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label htmlFor="ui-font-family" className="block text-xs font-semibold text-slate-200 mb-1">
-                    Tipografía del Sistema
-                  </label>
-                  <select
-                    id="ui-font-family"
-                    value={draft.fontFamily}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        fontFamily: e.target.value as GeoLatinaUiConfig['fontFamily'],
-                      })
-                    }
-                    className="w-full bg-[#0F172A] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                  >
-                    <option value="Plus Jakarta Sans">Plus Jakarta Sans (Corporativa)</option>
-                    <option value="System Sans">System Neo-Grotesque Sans</option>
-                    <option value="JetBrains Mono">JetBrains Mono (Técnica)</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="ui-font-size" className="block text-xs font-semibold text-slate-200 mb-1">
-                    Tamaño Base de Fuente ({draft.baseFontSizePx}px)
-                  </label>
-                  <input
-                    id="ui-font-size"
-                    type="range"
-                    min={14}
-                    max={18}
-                    value={draft.baseFontSizePx}
-                    onChange={(e) =>
-                      setDraft({ ...draft, baseFontSizePx: Number(e.target.value) || 16 })
-                    }
-                    className="w-full accent-amber-500 mt-2"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="ui-border-radius" className="block text-xs font-semibold text-slate-200 mb-1">
-                    Estilo de Bordes
-                  </label>
-                  <select
-                    id="ui-border-radius"
-                    value={draft.borderRadiusStyle}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        borderRadiusStyle: e.target.value as GeoLatinaUiConfig['borderRadiusStyle'],
-                      })
-                    }
-                    className="w-full bg-[#0F172A] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
-                  >
-                    <option value="minimal_square">Minimalista Cuadrado (4px)</option>
-                    <option value="modern_rounded">Corporativo Redondeado (12px)</option>
-                    <option value="pill_soft">Suave Orgánico (20px)</option>
-                  </select>
-                </div>
+              <div>
+                <label
+                  htmlFor="ui-app-subtitle"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Subtítulo
+                </label>
+                <input
+                  id="ui-app-subtitle"
+                  type="text"
+                  value={draft.appSubtitle}
+                  onChange={(e) => setDraft({ ...draft, appSubtitle: e.target.value })}
+                  className={inputClass}
+                />
               </div>
             </div>
-          )}
 
-          {/* TAB B: ESTRUCTURA Y DISPOSICIÓN DE LA PLATAFORMA */}
-          {activeTab === 'estructura' && (
-            <div className="space-y-5">
-              {/* Posición de la Navegación */}
-              <div>
-                <span className="block text-xs font-bold text-white mb-2">
-                  Posición de la Navegación Principal
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {[
-                    { id: 'TOP_BAR', label: 'Barra Superior Clásica' },
-                    { id: 'LEFT_SIDEBAR', label: 'Menú Lateral Izquierdo' },
-                    { id: 'RIGHT_SIDEBAR', label: 'Menú Lateral Derecho' },
-                  ].map((pos) => (
-                    <button
-                      key={pos.id}
-                      type="button"
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          navPosition: pos.id as GeoLatinaUiConfig['navPosition'],
-                        })
-                      }
-                      className={`p-3 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
-                        draft.navPosition === pos.id
-                          ? 'bg-[#0A2540] border-amber-500 text-amber-400'
-                          : 'bg-[#0F172A] border-slate-800 text-slate-300'
-                      }`}
-                    >
-                      {pos.label}
-                    </button>
-                  ))}
+            {/* Logotipo */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label
+                    htmlFor="ui-logo-url"
+                    className="block text-xs font-semibold text-slate-900 dark:text-white"
+                  >
+                    Logo corporativo
+                  </label>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Sube una imagen o pega un enlace. Si queda vacío se usa el logo oficial.
+                  </p>
                 </div>
-              </div>
-
-              {/* Reordenar bloques y paneles principales */}
-              <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-4 space-y-2.5">
-                <h4 className="text-xs font-bold text-white">
-                  Reordenar Bloques Principales de la Pantalla (Subir / Bajar)
-                </h4>
-                <div className="space-y-2">
-                  {draft.dashboardBlocksOrder.map((blockId, idx) => (
-                    <div
-                      key={blockId}
-                      className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2 text-xs"
-                    >
-                      <span className="font-semibold text-slate-200">
-                        {idx + 1}. {BLOCK_LABELS[blockId] || blockId}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => handleMoveBlock(blockId, 'UP')}
-                          aria-label={`Subir bloque ${blockId}`}
-                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-amber-400"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === draft.dashboardBlocksOrder.length - 1}
-                          onClick={() => handleMoveBlock(blockId, 'DOWN')}
-                          aria-label={`Bajar bloque ${blockId}`}
-                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-amber-400"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Visibilidad de Módulos por Rol */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-4 space-y-2">
-                  <h4 className="text-xs font-bold text-amber-400">
-                    Módulos Visibles para EJECUTIVO_VENTAS
-                  </h4>
-                  {[
-                    { key: 'showMapTab', label: 'Mostrar Mapa & Tachuelas' },
-                    { key: 'showEfficiencyTab', label: 'Mostrar Tablero de Eficiencia' },
-                    { key: 'showSosButton', label: 'Habilitar Botón SOS Pánico' },
-                    { key: 'showPdfReportButton', label: 'Permitir Exportar Informe PDF' },
-                  ].map((m) => (
-                    <label
-                      key={m.key}
-                      className="flex items-center justify-between text-xs text-slate-300 py-1 cursor-pointer"
-                    >
-                      <span>{m.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={(draft.roleVisibility.EJECUTIVO_VENTAS as any)[m.key]}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            roleVisibility: {
-                              ...draft.roleVisibility,
-                              EJECUTIVO_VENTAS: {
-                                ...draft.roleVisibility.EJECUTIVO_VENTAS,
-                                [m.key]: e.target.checked,
-                              },
-                            },
-                          })
-                        }
-                        className="rounded border-slate-600 text-amber-500"
-                      />
-                    </label>
-                  ))}
-                </div>
-
-                <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-4 space-y-2">
-                  <h4 className="text-xs font-bold text-sky-400">
-                    Módulos Visibles para SUPERVISOR
-                  </h4>
-                  {[
-                    { key: 'showGeofenceBuilder', label: 'Editor de Geocercas Poligonales' },
-                    { key: 'showAuditHistoryButton', label: 'Acceso a Bitácora y Descargas' },
-                    { key: 'showGpsFraudBell', label: 'Campana de Alertas Anti-Fraude GPS' },
-                    { key: 'showSimulationControls', label: 'Controles de Simulación en Ruta' },
-                  ].map((m) => (
-                    <label
-                      key={m.key}
-                      className="flex items-center justify-between text-xs text-slate-300 py-1 cursor-pointer"
-                    >
-                      <span>{m.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={(draft.roleVisibility.SUPERVISOR as any)[m.key]}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            roleVisibility: {
-                              ...draft.roleVisibility,
-                              SUPERVISOR: {
-                                ...draft.roleVisibility.SUPERVISOR,
-                                [m.key]: e.target.checked,
-                              },
-                            },
-                          })
-                        }
-                        className="rounded border-slate-600 text-amber-500"
-                      />
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              {/* Campos Personalizados en Formularios */}
-              <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-4 space-y-3">
-                <h4 className="text-xs font-bold text-white">
-                  Campos Personalizados Adicionales en Formularios de Visita / Tachuela
-                </h4>
-
-                <div className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={newFieldLabel}
-                    onChange={(e) => setNewFieldLabel(e.target.value)}
-                    placeholder="Nombre del campo (ej. N° Guía Remisión)"
-                    className="flex-1 min-w-[180px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
-                  />
-                  <input
-                    type="text"
-                    value={newFieldPlaceholder}
-                    onChange={(e) => setNewFieldPlaceholder(e.target.value)}
-                    placeholder="Placeholder..."
-                    className="flex-1 min-w-[150px] bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
-                  />
+                {draft.logoUrlOrBase64 && (
                   <button
                     type="button"
-                    onClick={handleAddCustomField}
-                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                    onClick={() => setDraft({ ...draft, logoUrlOrBase64: '' })}
+                    className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Agregar Campo</span>
+                    Restaurar logo oficial
                   </button>
-                </div>
+                )}
+              </div>
 
-                <div className="space-y-1.5">
-                  {draft.customFormFields.map((field) => (
-                    <div
-                      key={field.id}
-                      className="flex items-center justify-between bg-slate-900 px-3 py-2 rounded-lg border border-slate-800 text-xs"
-                    >
-                      <div>
-                        <span className="font-bold text-white">{field.label}</span>
-                        <span className="text-slate-400 ml-2">({field.placeholder})</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveCustomField(field.id)}
-                        className="text-red-400 hover:text-red-300 p-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  id="ui-logo-url"
+                  type="text"
+                  value={draft.logoUrlOrBase64}
+                  onChange={(e) => setDraft({ ...draft, logoUrlOrBase64: e.target.value })}
+                  placeholder="https://... o sube una imagen"
+                  className={`flex-1 ${inputClass}`}
+                />
+                <label className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Subir imagen</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="rounded-xl bg-[#1B2A3A] p-4 flex items-center justify-center overflow-hidden">
+                <IndustrialLatinaLogoWall customLogoUrlOrBase64={draft.logoUrlOrBase64} compact />
               </div>
             </div>
-          )}
 
-          {/* Footer Actions */}
-          <div className="pt-4 border-t border-slate-700 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleExportTemplateJson}
-                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5 text-amber-400" />
-                <span>Exportar Plantilla (.JSON)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRestoreDefaults}
-                className="px-3.5 py-2 rounded-xl bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-800/60 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-red-400" />
-                <span>Restaurar Diseño Original</span>
-              </button>
+            {/* Colores */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Paleta de colores
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {[
+                  { key: 'primaryColor', label: 'Color principal' },
+                  { key: 'secondaryColor', label: 'Color secundario' },
+                  { key: 'accentRedColor', label: 'Color de alerta' },
+                  { key: 'pageBgColor', label: 'Fondo general' },
+                  { key: 'cardBgColor', label: 'Fondo de tarjetas' },
+                  { key: 'textColor', label: 'Texto principal' },
+                ].map((item) => (
+                  <div
+                    key={item.key}
+                    className="bg-slate-50 dark:bg-slate-800/60 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                        {item.label}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        {(draft as any)[item.key]}
+                      </div>
+                    </div>
+                    <input
+                      type="color"
+                      aria-label={item.label}
+                      value={(draft as any)[item.key]}
+                      onChange={(e) => setDraft({ ...draft, [item.key]: e.target.value })}
+                      className="w-7 h-7 rounded-lg cursor-pointer border border-slate-300 dark:border-slate-600 bg-transparent shrink-0"
+                    />
+                  </div>
+                ))}
+              </div>
             </div>
 
-            <button
-              type="submit"
-              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>Aplicar Cambios en Vivo</span>
-            </button>
+            {/* Tipografía y bordes */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-4 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <label
+                  htmlFor="ui-font-family"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Tipografía
+                </label>
+                <select
+                  id="ui-font-family"
+                  value={draft.fontFamily}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      fontFamily: e.target.value as GeoLatinaUiConfig['fontFamily'],
+                    })
+                  }
+                  className={inputClass}
+                >
+                  <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+                  <option value="System Sans">Fuente del sistema</option>
+                  <option value="JetBrains Mono">JetBrains Mono</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ui-font-size"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Tamaño de texto ({draft.baseFontSizePx}px)
+                </label>
+                <input
+                  id="ui-font-size"
+                  type="range"
+                  min={14}
+                  max={18}
+                  value={draft.baseFontSizePx}
+                  onChange={(e) =>
+                    setDraft({ ...draft, baseFontSizePx: Number(e.target.value) || 16 })
+                  }
+                  className="w-full accent-amber-500 mt-2"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ui-border-radius"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                >
+                  Estilo de esquinas
+                </label>
+                <select
+                  id="ui-border-radius"
+                  value={draft.borderRadiusStyle}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      borderRadiusStyle: e.target.value as GeoLatinaUiConfig['borderRadiusStyle'],
+                    })
+                  }
+                  className={inputClass}
+                >
+                  <option value="minimal_square">Rectas</option>
+                  <option value="modern_rounded">Redondeadas</option>
+                  <option value="pill_soft">Suaves</option>
+                </select>
+              </div>
+            </div>
           </div>
-        </form>
-      </div>
-    </div>
+        )}
+
+        {/* TAB B: ESTRUCTURA */}
+        {activeTab === 'estructura' && (
+          <div className="space-y-5">
+            <div>
+              <span className="block text-xs font-semibold text-slate-900 dark:text-white mb-2">
+                Posición del menú principal
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {[
+                  { id: 'TOP_BAR', label: 'Barra superior' },
+                  { id: 'LEFT_SIDEBAR', label: 'Menú izquierdo' },
+                  { id: 'RIGHT_SIDEBAR', label: 'Menú derecho' },
+                ].map((pos) => (
+                  <button
+                    key={pos.id}
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        navPosition: pos.id as GeoLatinaUiConfig['navPosition'],
+                      })
+                    }
+                    className={`py-2.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      draft.navPosition === pos.id
+                        ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-400 text-amber-900 dark:text-amber-300'
+                        : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {pos.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Orden de bloques */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Orden de secciones en el tablero
+              </h4>
+              <div className="space-y-1.5">
+                {draft.dashboardBlocksOrder.map((blockId, idx) => (
+                  <div
+                    key={blockId}
+                    className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 rounded-xl px-3.5 py-2 text-xs"
+                  >
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {idx + 1}. {BLOCK_LABELS[blockId] || blockId}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveBlock(blockId, 'UP')}
+                        aria-label={`Subir ${blockId}`}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === draft.dashboardBlocksOrder.length - 1}
+                        onClick={() => handleMoveBlock(blockId, 'DOWN')}
+                        aria-label={`Bajar ${blockId}`}
+                        className="p-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Visibilidad por perfil */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Visible para Ejecutivos de Ventas
+                </h4>
+                {[
+                  { key: 'showMapTab', label: 'Mapa y visitas' },
+                  { key: 'showEfficiencyTab', label: 'Tablero de eficiencia' },
+                  { key: 'showSosButton', label: 'Botón SOS' },
+                  { key: 'showPdfReportButton', label: 'Exportar PDF' },
+                ].map((m) => (
+                  <label
+                    key={m.key}
+                    className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 py-1 cursor-pointer"
+                  >
+                    <span>{m.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={(draft.roleVisibility.EJECUTIVO_VENTAS as any)[m.key]}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          roleVisibility: {
+                            ...draft.roleVisibility,
+                            EJECUTIVO_VENTAS: {
+                              ...draft.roleVisibility.EJECUTIVO_VENTAS,
+                              [m.key]: e.target.checked,
+                            },
+                          },
+                        })
+                      }
+                      className="rounded border-slate-300 dark:border-slate-600 text-amber-500"
+                    />
+                  </label>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Visible para Supervisores
+                </h4>
+                {[
+                  { key: 'showGeofenceBuilder', label: 'Editor de geocercas' },
+                  { key: 'showAuditHistoryButton', label: 'Historial y descargas' },
+                  { key: 'showGpsFraudBell', label: 'Alertas GPS' },
+                  { key: 'showSimulationControls', label: 'Simulación en ruta' },
+                ].map((m) => (
+                  <label
+                    key={m.key}
+                    className="flex items-center justify-between text-xs text-slate-700 dark:text-slate-300 py-1 cursor-pointer"
+                  >
+                    <span>{m.label}</span>
+                    <input
+                      type="checkbox"
+                      checked={(draft.roleVisibility.SUPERVISOR as any)[m.key]}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          roleVisibility: {
+                            ...draft.roleVisibility,
+                            SUPERVISOR: {
+                              ...draft.roleVisibility.SUPERVISOR,
+                              [m.key]: e.target.checked,
+                            },
+                          },
+                        })
+                      }
+                      className="rounded border-slate-300 dark:border-slate-600 text-amber-500"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* Campos personalizados */}
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+              <h4 className="text-xs font-semibold text-slate-900 dark:text-white">
+                Campos adicionales en formularios de visita
+              </h4>
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={newFieldLabel}
+                  onChange={(e) => setNewFieldLabel(e.target.value)}
+                  placeholder="Nombre del campo (ej. Guía de remisión)"
+                  className={`flex-1 min-w-[180px] ${inputClass}`}
+                />
+                <input
+                  type="text"
+                  value={newFieldPlaceholder}
+                  onChange={(e) => setNewFieldPlaceholder(e.target.value)}
+                  placeholder="Texto de ayuda..."
+                  className={`flex-1 min-w-[150px] ${inputClass}`}
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomField}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 font-semibold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Agregar</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {draft.customFormFields.map((field) => (
+                  <div
+                    key={field.id}
+                    className="flex items-center justify-between bg-slate-50 dark:bg-slate-800/60 px-3 py-2 rounded-xl text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-900 dark:text-white">
+                        {field.label}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 ml-2">
+                        ({field.placeholder})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveCustomField(field.id)}
+                      className="text-rose-500 hover:text-rose-700 p-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </form>
+    </ModalShell>
   );
 };

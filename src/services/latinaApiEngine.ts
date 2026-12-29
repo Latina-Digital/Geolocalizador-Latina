@@ -7,6 +7,8 @@
  */
 
 import { UserRole } from '../types';
+import { getSafeLocalStorage } from './safeBrowserStorage';
+import { sanitizeWindowsInstallerUrlForStorage } from './windowsDesktopInstallerEngine';
 
 export const SYS_CONFIG_STORAGE_KEY = 'geolatina_sys_config';
 export const USER_SESSION_STORAGE_KEY = 'geolatina_user_session';
@@ -92,8 +94,16 @@ export interface LatinaSysConfig {
   // Sección A: Interconexión API LatinaSoft (LatinaWebApi)
   baseUrl: string;
   authEndpoint: string;
+  sysproUsersEndpoint: string;
   permissionsEndpoint: string;
   syncEndpoint: string;
+  telemetrySyncEndpoint: string;
+  telemetryPollIntervalSec: number;
+  ubicacionesSyncEndpoint?: string;
+  ubicacionesActivasEndpoint?: string;
+  ubicacionesHistorialEndpoint?: string;
+  visitasRegistrarEndpoint?: string;
+  visitasConsultarEndpoint?: string;
   auditLogEndpoint: string;
   gpsAlertsEndpoint: string;
   portfolioCascadeEndpoint: string;
@@ -122,13 +132,14 @@ export interface LatinaSysConfig {
   // Sección C: Mapeo de Respuesta JSON (Adaptador Flexible)
   jsonMapping: LatinaJsonFieldMapping;
 
-  // Sección E: Distribución App Móvil Android (PWA + APK Corporativo Firmado)
+  // Sección E: Distribución App Móvil y Escritorio Windows (.exe/.msix exclusivo XBRIONES)
   officialApkUrl: string;
   apkDownloadUrl: string;
   apkVersion: string;
   apkReleaseNotes: string;
   forceApkUpdate: boolean;
   apkTargetWebUrl: string;
+  windowsInstallerUrl: string;
 
   // Metadatos de auditoría de configuración
   lastUpdated: string;
@@ -144,6 +155,11 @@ export interface LatinaUserSession {
   permisos: string[]; // Lista de permisos AdmRelacionPermisoUsuario
   token: string;
   sucursal: string;
+  zona?: string;
+  codigoSupervisor?: string;
+  deviceId?: string;
+  sessionToken?: string;
+  impersonatedBy?: string;
   aplicacion: 'GEOLATINA';
   timestamp: number;
   expiresAt: number;
@@ -156,6 +172,7 @@ export interface PingDiagnosticResult {
   ok: boolean;
   timestamp: string;
   targetUrl: string;
+  resolvedTargetUrl?: string;
   latencyMs: number;
   httpStatus: number | null;
   statusText: string;
@@ -163,6 +180,10 @@ export interface PingDiagnosticResult {
   networkError: boolean;
   serverReachable: boolean;
   diagnosticSummary: string;
+  realServerMessage?: string;
+  apiKeyPresent?: boolean;
+  apiKeyMasked?: string;
+  apiKeySource?: 'client' | 'server_env' | 'missing';
   technicalDetails: string[];
 }
 
@@ -178,89 +199,8 @@ export interface AuthorizedLocalCredential {
   mappedGeoLatinaUserId: string;
 }
 
-// Directorio corporativo local con los 4 niveles jerárquicos de LatinaSoft
-export const AUTHORIZED_CONTINGENCY_USERS: AuthorizedLocalCredential[] = [
-  {
-    usuario: 'ralcivar',
-    password: 'Latina2026',
-    nombreCompleto: 'Ing. Roberto Alcívar',
-    rol: 'ADMINISTRADOR',
-    admUserRole: 'AdmUser_AdminGeneral_N4',
-    permisos: [
-      'GEOLATINA_TOTAL_CONTROL',
-      'ADM_UI_BUILDER',
-      'ADM_CONFIG_SISTEMA',
-      'ADM_BITACORA_EXPORT',
-      'ADM_ANTIFRAUDE_GPS',
-      'ADM_GEOCERCAS_WRITE',
-    ],
-    sucursal: 'Matriz Guayaquil - Parque Industrial Latina',
-    mappedGeoLatinaRole: 'DIRECTOR_GENERAL',
-    mappedGeoLatinaUserId: 'usr-dir',
-  },
-  {
-    usuario: 'dcardenas',
-    password: 'Latina2026',
-    nombreCompleto: 'Ing. Diego Cárdenas',
-    rol: 'JEFE_VENTAS',
-    admUserRole: 'AdmUser_JefeVentas_N3',
-    permisos: [
-      'GEOLATINA_DIRECCION_COMERCIAL',
-      'ADM_BITACORA_EXPORT',
-      'ADM_ANTIFRAUDE_GPS',
-      'ADM_REPORTES_EJECUTIVOS',
-    ],
-    sucursal: 'Dirección Comercial - Zona Sur & Costa',
-    mappedGeoLatinaRole: 'DIRECTOR_GENERAL',
-    mappedGeoLatinaUserId: 'usr-sup-sur',
-  },
-  {
-    usuario: 'mparedes',
-    password: 'Latina2026',
-    nombreCompleto: 'Lic. Mariana Paredes',
-    rol: 'SUPERVISOR',
-    admUserRole: 'AdmUser_SupervisorNorte_N2',
-    permisos: [
-      'GEOLATINA_SUPERVISION_ZONA',
-      'ADM_BITACORA_EXPORT',
-      'ADM_ANTIFRAUDE_GPS',
-      'ADM_GEOCERCAS_WRITE',
-    ],
-    sucursal: 'Sucursal Norte - Guayaquil Metropolitano',
-    mappedGeoLatinaRole: 'SUPERVISOR_REGIONAL',
-    mappedGeoLatinaUserId: 'usr-sup-norte',
-  },
-  {
-    usuario: 'cvera',
-    password: 'Latina2026',
-    nombreCompleto: 'Carlos Vera',
-    rol: 'EJECUTIVO_VENTAS',
-    admUserRole: 'AdmUser_EjecutivoComercial_N1',
-    permisos: [
-      'GEOLATINA_RUTA_MOVIL',
-      'REGISTRO_VISITAS_EVIDENCIA',
-      'EMISION_SOS_PANICO',
-    ],
-    sucursal: 'Sucursal Norte - División Comercial',
-    mappedGeoLatinaRole: 'EJECUTIVO_VENTAS',
-    mappedGeoLatinaUserId: 'agt-1',
-  },
-  {
-    usuario: 'mquintero',
-    password: 'Latina2026',
-    nombreCompleto: 'Manuel Quintero',
-    rol: 'EJECUTIVO_VENTAS',
-    admUserRole: 'AdmUser_FlotaLogistica_N1',
-    permisos: [
-      'GEOLATINA_DESPACHO_RUTA',
-      'REGISTRO_ENTREGAS_PUERTO',
-      'EMISION_SOS_PANICO',
-    ],
-    sucursal: 'Base Logística Sur - Flota Pesada',
-    mappedGeoLatinaRole: 'TRANSPORTISTA',
-    mappedGeoLatinaUserId: 'trans-1',
-  },
-];
+// Sin usuarios ficticios quemados en código: la autenticación ocurre exclusivamente contra SYSPRO API.
+export const AUTHORIZED_CONTINGENCY_USERS: AuthorizedLocalCredential[] = [];
 
 export function getProvisionedGoogleMapsKey(): string {
   try {
@@ -294,12 +234,45 @@ export function getProvisionedGoogleMapsKey(): string {
   return '';
 }
 
+function resolveConfiguredSysproBaseUrl(): string {
+  try {
+    const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+    if (metaEnv?.VITE_SYSPRO_API_BASE_URL && metaEnv.VITE_SYSPRO_API_BASE_URL.trim()) {
+      return metaEnv.VITE_SYSPRO_API_BASE_URL.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Safe fallback outside Vite ESM context
+  }
+  try {
+    if (typeof process !== 'undefined' && process?.env) {
+      const fromProc =
+        process.env.VITE_SYSPRO_API_BASE_URL || process.env.SYSPRO_API_BASE_URL || '';
+      if (fromProc.trim()) {
+        return fromProc.trim().replace(/\/+$/, '');
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+export const DEFAULT_SYSPRO_API_BASE_URL = resolveConfiguredSysproBaseUrl();
+
 export function getDefaultSysConfig(): LatinaSysConfig {
   return {
-    baseUrl: 'http://181.78.203.134:7070',
+    baseUrl: DEFAULT_SYSPRO_API_BASE_URL,
     authEndpoint: '/api/syspro/users',
+    sysproUsersEndpoint: '/api/syspro/users',
     permissionsEndpoint: '/api/syspro/permissions',
     syncEndpoint: '/api/syspro/sync',
+    telemetrySyncEndpoint: '/api/ubicaciones/sync',
+    telemetryPollIntervalSec: 5,
+    ubicacionesSyncEndpoint: '/api/syspro/geolatina/ubicaciones/sync',
+    ubicacionesActivasEndpoint: '/api/syspro/geolatina/ubicaciones/activas',
+    ubicacionesHistorialEndpoint: '/api/syspro/geolatina/ubicaciones/historial',
+    visitasRegistrarEndpoint: '/api/syspro/geolatina/visitas/registrar',
+    visitasConsultarEndpoint: '/api/syspro/geolatina/visitas/consultar',
     auditLogEndpoint: '/api/syspro/audit',
     gpsAlertsEndpoint: '/api/syspro/gps-alerts',
     portfolioCascadeEndpoint: '/api/Clientes/CarteraEjecutivo',
@@ -315,14 +288,14 @@ export function getDefaultSysConfig(): LatinaSysConfig {
     defaultSucursal: 'Matriz Guayaquil - Parque Industrial Latina',
 
     authHeaderType: 'X-Latina-ApiKey',
-    apiKey: 'x7mRjQiJPbKUYECIETn0vNpNIH29ajAI',
+    apiKey: '',
     googleMapsApiKey: getProvisionedGoogleMapsKey(),
     timeoutMs: 10000,
     sessionExpirationHours: 8,
     operationMode: 'PRODUCTION_LIVE',
     enableTechCredentials: false,
-    techUsername: 'sistemas',
-    techPassword: 'Latina2026*',
+    techUsername: '',
+    techPassword: '',
 
     jsonMapping: {
       successField: 'rol',
@@ -338,9 +311,10 @@ export function getDefaultSysConfig(): LatinaSysConfig {
     apkDownloadUrl: '',
     apkVersion: 'v2.4.0',
     apkReleaseNotes:
-      'Motor de Inteligencia Comercial 12M por Subgrupo y Último Precio Vendido (Latina & Induless), Alerta de Inactividad/Fuga, Cobranzas y Telemetría GPS Anti-Fraude de alta precisión.',
+      'Motor de Inteligencia Comercial 12M por Subgrupo y Último Precio Vendido (Latina & Induless), Alerta de Inactividad/Fuga, Cobranzas y Telemetría GPS Anti-Fraude en tiempo real.',
     forceApkUpdate: false,
     apkTargetWebUrl: 'https://geolatina.ai.studio/',
+    windowsInstallerUrl: '',
 
     lastUpdated: new Date().toISOString(),
     updatedBy: 'Sistemas Industrial Latina S.A. (Syspro API)',
@@ -361,7 +335,7 @@ export function buildGoogleMapsScriptUrl(
 
 export function loadSysConfig(storage?: Pick<Storage, 'getItem' | 'setItem'>): LatinaSysConfig {
   const defaults = getDefaultSysConfig();
-  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (!targetStorage) return defaults;
 
   try {
@@ -400,11 +374,31 @@ export function loadSysConfig(storage?: Pick<Storage, 'getItem' | 'setItem'>): L
         ? sanitizeApkUrl(parsed.officialApkUrl)
         : sanitizeApkUrl(parsed.apkDownloadUrl);
 
+    const resolvedWindowsInstallerUrl = sanitizeWindowsInstallerUrlForStorage(
+      typeof parsed.windowsInstallerUrl === 'string' ? parsed.windowsInstallerUrl : ''
+    );
+
+    const safePollInterval = Math.max(
+      5,
+      Math.min(60, Number(parsed.telemetryPollIntervalSec) || defaults.telemetryPollIntervalSec)
+    );
+
     return {
       ...defaults,
       ...parsed,
+      baseUrl:
+        typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
+          ? parsed.baseUrl.trim().replace(/\/+$/, '')
+          : defaults.baseUrl,
+      authEndpoint:
+        typeof parsed.authEndpoint === 'string' && parsed.authEndpoint.trim()
+          ? parsed.authEndpoint.trim()
+          : defaults.authEndpoint,
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : defaults.apiKey,
       officialApkUrl: resolvedOfficialApkUrl,
       apkDownloadUrl: resolvedOfficialApkUrl,
+      windowsInstallerUrl: resolvedWindowsInstallerUrl,
+      telemetryPollIntervalSec: safePollInterval,
       googleMapsApiKey:
         typeof parsed.googleMapsApiKey === 'string' && parsed.googleMapsApiKey.trim().length > 0
           ? parsed.googleMapsApiKey.trim()
@@ -431,14 +425,27 @@ export function saveSysConfig(
       ? ''
       : rawApkUrl;
 
+  const cleanWindowsInstallerUrl = sanitizeWindowsInstallerUrlForStorage(
+    config.windowsInstallerUrl || ''
+  );
+  const safePollInterval = Math.max(
+    5,
+    Math.min(60, Number(config.telemetryPollIntervalSec) || 5)
+  );
+
   const updated: LatinaSysConfig = {
     ...config,
+    baseUrl: (config.baseUrl || '').trim().replace(/\/+$/, ''),
+    authEndpoint: (config.authEndpoint || '/api/syspro/users').trim() || '/api/syspro/users',
+    apiKey: (config.apiKey || '').trim(),
     officialApkUrl: cleanOfficialApkUrl,
     apkDownloadUrl: cleanOfficialApkUrl,
+    windowsInstallerUrl: cleanWindowsInstallerUrl,
+    telemetryPollIntervalSec: safePollInterval,
     googleMapsApiKey: (config.googleMapsApiKey || '').trim(),
     lastUpdated: new Date().toISOString(),
   };
-  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (targetStorage) {
     try {
       targetStorage.setItem(SYS_CONFIG_STORAGE_KEY, JSON.stringify(updated));
@@ -605,7 +612,7 @@ export function loadUserSession(
   config?: LatinaSysConfig,
   storage?: Pick<Storage, 'getItem' | 'removeItem'>
 ): LatinaUserSession | null {
-  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (!targetStorage) return null;
 
   try {
@@ -626,7 +633,7 @@ export function saveUserSession(
   session: LatinaUserSession | null,
   storage?: Pick<Storage, 'setItem' | 'removeItem'>
 ): void {
-  const targetStorage = storage ?? (typeof window !== 'undefined' ? window.localStorage : undefined);
+  const targetStorage = storage ?? getSafeLocalStorage();
   if (!targetStorage) return;
 
   try {
@@ -692,41 +699,46 @@ export function extractMappedField(obj: Record<string, any> | null | undefined, 
   return undefined;
 }
 
-export function mapRoleToGeoLatinaRole(rawRole: string): {
+export function mapRoleToGeoLatinaRole(rawRole: string, username?: string): {
   geoRole: UserRole;
   mappedUserId: string;
 } {
   const norm = (rawRole || '').toUpperCase().trim();
+  const slug = String(username || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
   const matched = SYSPRO_CONFIGURED_ROLES.find((r) => r.codigo === norm);
   if (matched) {
     if (matched.mappedGeoLatinaRole === 'DIRECTOR_GENERAL') {
-      return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: 'usr-dir' };
+      return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: slug ? `syspro-admin-${slug}` : 'syspro-director' };
     }
     if (matched.mappedGeoLatinaRole === 'SUPERVISOR_REGIONAL') {
       return {
         geoRole: 'SUPERVISOR_REGIONAL',
-        mappedUserId: norm.includes('SUR') ? 'usr-sup-sur' : 'usr-sup-norte',
+        mappedUserId: slug ? `syspro-${slug}` : 'syspro-supervisor',
       };
     }
     if (matched.mappedGeoLatinaRole === 'TRANSPORTISTA') {
-      return { geoRole: 'TRANSPORTISTA', mappedUserId: 'trans-1' };
+      return { geoRole: 'TRANSPORTISTA', mappedUserId: slug ? `syspro-${slug}` : 'syspro-logistica' };
     }
-    return { geoRole: 'EJECUTIVO_VENTAS', mappedUserId: 'agt-1' };
+    return { geoRole: 'EJECUTIVO_VENTAS', mappedUserId: slug ? `syspro-${slug}` : 'syspro-ejecutivo' };
   }
 
   if (norm.includes('SISTEMA') || norm.includes('ADMIN') || norm.includes('DIRECTOR') || norm.includes('GERENTE')) {
-    return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: 'usr-dir' };
+    return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: slug ? `syspro-admin-${slug}` : 'syspro-director' };
   }
   if (norm.includes('SUPERVISOR') || norm.includes('JEFE')) {
-    return { geoRole: 'SUPERVISOR_REGIONAL', mappedUserId: 'usr-sup-norte' };
+    return { geoRole: 'SUPERVISOR_REGIONAL', mappedUserId: slug ? `syspro-${slug}` : 'syspro-supervisor' };
   }
   if (norm.includes('BODEGA') || norm.includes('TRANSPOR') || norm.includes('CHOFER') || norm.includes('LOGIST')) {
-    return { geoRole: 'TRANSPORTISTA', mappedUserId: 'trans-1' };
+    return { geoRole: 'TRANSPORTISTA', mappedUserId: slug ? `syspro-${slug}` : 'syspro-logistica' };
   }
   if (norm.includes('VENTA') || norm.includes('EJECUTIVO') || norm.includes('COMERCIAL') || norm.includes('AGENTE') || norm.includes('COBRAN') || norm.includes('IMPUL')) {
-    return { geoRole: 'EJECUTIVO_VENTAS', mappedUserId: 'agt-1' };
+    return { geoRole: 'EJECUTIVO_VENTAS', mappedUserId: slug ? `syspro-${slug}` : 'syspro-ejecutivo' };
   }
-  return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: 'usr-dir' };
+  return { geoRole: 'DIRECTOR_GENERAL', mappedUserId: slug ? `syspro-admin-${slug}` : 'syspro-director' };
 }
 
 export function generateSysproPermissions(rawRole: string): string[] {
@@ -787,17 +799,40 @@ export function adaptLatinaApiResponse(
     if (!userRecord || typeof userRecord !== 'object') return null;
 
     const roleName = String(userRecord.rol || 'VENDEDOR').trim();
+    const normRole = roleName.toUpperCase();
     const cleanUserName = String(userRecord.user || requestUser).trim();
+    const normUser = cleanUserName.toLowerCase();
     const fullName = String(userRecord.nombre || userRecord.Nombre || userRecord.name || cleanUserName).trim();
     const branchOrSupervisor = String(userRecord.supervisor || requestSucursal || config.defaultSucursal).trim();
+    const normBranch = branchOrSupervisor.toLowerCase();
     const isTicAuthorized = canUserAccessTicConfig({ usuario: cleanUserName, rol: roleName });
-    const { geoRole, mappedUserId } = isTicAuthorized
-      ? { geoRole: 'DIRECTOR_GENERAL' as UserRole, mappedUserId: 'usr-dir' }
-      : mapRoleToGeoLatinaRole(roleName);
+    const level = getRoleHierarchyLevel(roleName, cleanUserName);
+    const userSlug = normUser.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'usuario';
+
+    let geoRole: UserRole;
+    let mappedUserId: string;
+
+    if (normRole.includes('COBRANZA') || normRole.includes('CARTERA')) {
+      geoRole = normBranch.includes('zona') ? 'SUPERVISOR_REGIONAL' : 'DIRECTOR_GENERAL';
+      mappedUserId = `syspro-cob-${userSlug}`;
+    } else if (isTicAuthorized || level === 4) {
+      geoRole = 'DIRECTOR_GENERAL';
+      mappedUserId = `syspro-admin-${userSlug}`;
+    } else if (level === 3) {
+      geoRole = 'DIRECTOR_GENERAL';
+      mappedUserId = `syspro-jefe-${userSlug}`;
+    } else if (level === 2) {
+      geoRole = 'SUPERVISOR_REGIONAL';
+      mappedUserId = `syspro-${userSlug}`;
+    } else {
+      const baseMapped = mapRoleToGeoLatinaRole(roleName, cleanUserName);
+      geoRole = baseMapped.geoRole;
+      mappedUserId = `syspro-${userSlug}`;
+    }
+
     const now = Date.now();
     const expiresAt = now + config.sessionExpirationHours * 3600 * 1000;
     const permisos = generateSysproPermissions(isTicAuthorized ? 'ADMIN' : roleName);
-    const level = getRoleHierarchyLevel(roleName, cleanUserName);
 
     return {
       usuario: cleanUserName,
@@ -914,6 +949,119 @@ export function buildApiUrl(baseUrl: string, endpoint: string): string {
   return `${cleanBase}/${cleanEndpoint.replace(/^\/+/, '')}`;
 }
 
+export function maskApiKeyForDiagnostic(apiKey: string | null | undefined): string {
+  const trimmed = (apiKey || '').trim();
+  if (!trimmed) return 'No configurada';
+  if (trimmed.length <= 4) return '••••';
+  return `••••${trimmed.slice(-4)}`;
+}
+
+export function buildLoginRequestPayload(params: {
+  user: string;
+  pass: string;
+  apiKey?: string | null;
+}): {
+  user: string;
+  pass: string;
+  ApiKey: string;
+  apiKey: string;
+} {
+  const cleanUser = (params.user || '').trim();
+  const cleanPass = params.pass ?? '';
+  const cleanApiKey = (params.apiKey || '').trim();
+  return {
+    user: cleanUser,
+    pass: cleanPass,
+    ApiKey: cleanApiKey,
+    apiKey: cleanApiKey,
+  };
+}
+
+export function extractRealServerErrorMessage(
+  data: unknown,
+  rawText?: string,
+  status?: number | null
+): string {
+  const cleanString = (val: unknown): string => {
+    if (typeof val !== 'string') return '';
+    return val.replace(/\s+/g, ' ').trim();
+  };
+
+  if (typeof data === 'string') {
+    const trimmed = cleanString(data);
+    if (trimmed) return trimmed.slice(0, 280);
+  }
+
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const record = data as Record<string, unknown>;
+    const preferredKeys = [
+      'mensaje',
+      'Mensaje',
+      'message',
+      'Message',
+      'error',
+      'Error',
+      'detail',
+      'Detail',
+      'title',
+      'Title',
+      'descripcion',
+      'Descripcion',
+      'reason',
+      'Reason',
+      'rawText',
+    ];
+    const parts: string[] = [];
+    for (const key of preferredKeys) {
+      const val = cleanString(record[key]);
+      if (val && !parts.includes(val)) {
+        parts.push(val);
+        if (key !== 'title' && key !== 'Title') break;
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join(' — ').slice(0, 280);
+    }
+
+    // ASP.NET ValidationProblemDetails { errors: { Field: ["msg"] } }
+    if (record.errors && typeof record.errors === 'object') {
+      const flatErrors: string[] = [];
+      for (const value of Object.values(record.errors as Record<string, unknown>)) {
+        if (Array.isArray(value)) {
+          value.forEach((entry) => {
+            const msg = cleanString(entry);
+            if (msg) flatErrors.push(msg);
+          });
+        } else {
+          const msg = cleanString(value);
+          if (msg) flatErrors.push(msg);
+        }
+      }
+      if (flatErrors.length > 0) {
+        return flatErrors.join('; ').slice(0, 280);
+      }
+    }
+  }
+
+  if (typeof rawText === 'string' && rawText.trim()) {
+    const trimmedRaw = rawText.trim();
+    if (trimmedRaw.startsWith('<')) {
+      const titleMatch = trimmedRaw.match(/<title[^>]*>([^<]+)<\/title>/i);
+      if (titleMatch?.[1]) {
+        return cleanString(titleMatch[1]).slice(0, 280);
+      }
+      const stripped = cleanString(trimmedRaw.replace(/<[^>]+>/g, ' '));
+      if (stripped) return stripped.slice(0, 280);
+    }
+    return cleanString(trimmedRaw).slice(0, 280);
+  }
+
+  if (typeof status === 'number' && status > 0) {
+    return `El servidor devolvió HTTP ${status} sin detalle adicional.`;
+  }
+  return 'Sin respuesta detallada del servidor.';
+}
+
 export function buildAuthHeaders(
   config: LatinaSysConfig,
   session?: LatinaUserSession | null,
@@ -929,12 +1077,14 @@ export function buildAuthHeaders(
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
   }
 
-  if (config.apiKey) {
+  const cleanApiKey = (config.apiKey || '').trim();
+  if (cleanApiKey) {
+    headers['X-API-KEY'] = cleanApiKey;
     if (config.authHeaderType === 'X-Latina-ApiKey' || config.authHeaderType === 'Both') {
-      headers['X-Latina-ApiKey'] = config.apiKey;
+      headers['X-Latina-ApiKey'] = cleanApiKey;
     }
     if (config.authHeaderType === 'Authorization-Bearer' || config.authHeaderType === 'Both') {
-      headers['Authorization'] = `Bearer ${session?.token || config.apiKey}`;
+      headers['Authorization'] = `Bearer ${session?.token || cleanApiKey}`;
     }
   } else if (session?.token) {
     headers['Authorization'] = `Bearer ${session.token}`;
@@ -965,8 +1115,7 @@ export async function executeLatinaApiFetch<T = any>(
 }> {
   if (
     endpoint.startsWith('/api/geolatina/') &&
-    (config.operationMode === 'HYBRID_CONTINGENCY' ||
-      (config.baseUrl || '').includes('181.78.203.134'))
+    (config.operationMode === 'HYBRID_CONTINGENCY' || !(config.baseUrl || '').trim())
   ) {
     return {
       ok: true,
@@ -977,28 +1126,38 @@ export async function executeLatinaApiFetch<T = any>(
   }
 
   let url = buildApiUrl(config.baseUrl, endpoint);
-  const isBrowserHttps =
-    typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  const isBrowser = typeof window !== 'undefined';
+  const hasBrowserOrigin = isBrowser && Boolean(window.location?.origin);
+  const cleanEp = (endpoint || '').trim();
+  const isCoreSysproPath =
+    cleanEp.startsWith('/api/syspro/') || cleanEp.startsWith('/api/geolatina/');
+  const isExtendedErpPath =
+    cleanEp.startsWith('/api/Clientes/') ||
+    cleanEp.startsWith('/api/Ventas/') ||
+    cleanEp.startsWith('/api/Productos/') ||
+    cleanEp.startsWith('/api/Cobranzas/') ||
+    cleanEp.startsWith('/api/WhatsApp/');
 
-  // Protección contra Mixed Content (página HTTPS llamando a http://181.78.203.134:7070)
-  if (isBrowserHttps && url.startsWith('http://')) {
-    const cleanEp = (endpoint || '').trim();
-    if (cleanEp.startsWith('/api/syspro/') || cleanEp.startsWith('/api/geolatina/')) {
-      url = cleanEp;
-    } else {
-      return {
-        ok: false,
-        status: 0,
-        data: null,
-        error:
-          'Conexión HTTP protegida bajo HTTPS (Mixed Content); operando en modo respaldo local seguro.',
-        latencyMs: 0,
-      };
+  // En navegador real (con mismo origen), usar siempre el proxy local de server.ts para evitar CORS y Mixed Content
+  const extraProxyHeaders: Record<string, string> = {};
+  if (isBrowser && (isCoreSysproPath || (hasBrowserOrigin && isExtendedErpPath))) {
+    url = cleanEp;
+    if (config.baseUrl) {
+      extraProxyHeaders['x-syspro-target-base'] = config.baseUrl;
     }
+  } else if (isBrowser && window.location?.protocol === 'https:' && url.startsWith('http://')) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error:
+        'Conexión HTTP protegida bajo HTTPS (Mixed Content); operando en modo respaldo local seguro.',
+      latencyMs: 0,
+    };
   }
 
   const controller = new AbortController();
-  const timeoutMs = Math.max(1000, config.timeoutMs || 10000);
+  const timeoutMs = Math.max(1000, Math.min(config.timeoutMs || 10000, 10000));
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
@@ -1006,7 +1165,10 @@ export async function executeLatinaApiFetch<T = any>(
     const mergedHeaders = buildAuthHeaders(
       config,
       session,
-      options.headers as Record<string, string> | undefined
+      {
+        ...extraProxyHeaders,
+        ...((options.headers as Record<string, string> | undefined) || {}),
+      }
     );
 
     const response = await fetch(url, {
@@ -1021,15 +1183,21 @@ export async function executeLatinaApiFetch<T = any>(
     clearTimeout(timer);
 
     let data: T | null = null;
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-      data = await response.json();
-    } else {
-      const text = await response.text();
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = ({ rawText: text } as unknown) as T;
+    const rawText = await response.text().catch(() => '');
+    const trimmed = rawText.trim();
+    if (trimmed) {
+      const looksLikeHtml =
+        trimmed.startsWith('<!DOCTYPE') ||
+        trimmed.startsWith('<html') ||
+        trimmed.startsWith('<HTML');
+      if (!looksLikeHtml) {
+        try {
+          data = JSON.parse(trimmed) as T;
+        } catch {
+          data = ({ rawText } as unknown) as T;
+        }
+      } else {
+        data = ({ rawText } as unknown) as T;
       }
     }
 
@@ -1042,7 +1210,9 @@ export async function executeLatinaApiFetch<T = any>(
     };
   } catch (err: any) {
     clearTimeout(timer);
-    const latencyMs = Math.round(performance.now() - startMs);
+    const latencyMs = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs
+    );
     const isAbort = err?.name === 'AbortError';
     return {
       ok: false,
@@ -1061,82 +1231,194 @@ export async function executeLatinaApiFetch<T = any>(
  */
 export async function pingLatinaApiServer(config: LatinaSysConfig): Promise<PingDiagnosticResult> {
   const isBrowser = typeof window !== 'undefined';
-  const isBrowserHttps = isBrowser && window.location.protocol === 'https:';
-  // Si estamos en navegador HTTPS, usamos el proxy local /api/syspro/users para evitar mixed content con http://
-  const targetUrl = isBrowserHttps
-    ? '/api/syspro/users'
-    : buildApiUrl(config.baseUrl, config.authEndpoint || '/api/syspro/users');
+  const cleanBaseUrl = (config.baseUrl || '').trim().replace(/\/+$/, '');
+  const authPath = (config.authEndpoint || '/api/syspro/users').trim() || '/api/syspro/users';
+  const cleanApiKey = (config.apiKey || '').trim();
+  const proxyUrl = '/api/syspro/users';
+  const directUrl = buildApiUrl(cleanBaseUrl, authPath);
 
-  const startMs = performance.now();
+  // En navegador, enrutar SIEMPRE vía proxy local /api/syspro/users para evitar CORS y Mixed Content
+  const targetUrl = isBrowser ? proxyUrl : directUrl;
+
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const controller = new AbortController();
-  const timeoutMs = Math.max(1500, Math.min(config.timeoutMs || 10000, 12000));
+  const timeoutMs = Math.max(1500, Math.min(config.timeoutMs || 10000, 10000));
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const pingHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'x-geolatina-ping': '1',
+    };
+    if (cleanApiKey) {
+      pingHeaders['X-API-KEY'] = cleanApiKey;
+      pingHeaders['X-Latina-ApiKey'] = cleanApiKey;
+    }
+    if (isBrowser) {
+      if (cleanBaseUrl) {
+        pingHeaders['x-syspro-target-base'] = cleanBaseUrl;
+      }
+      if (authPath.startsWith('/')) {
+        pingHeaders['x-syspro-login-path'] = authPath;
+      }
+    }
+
+    const pingPayload = buildLoginRequestPayload({
+      user: '',
+      pass: '',
+      apiKey: cleanApiKey,
+    });
+
     const response = await fetch(targetUrl, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: JSON.stringify({
-        user: '',
-        pass: '',
-        ApiKey: (config.apiKey || 'x7mRjQiJPbKUYECIETn0vNpNIH29ajAI').trim(),
-      }),
+      headers: pingHeaders,
+      body: JSON.stringify(pingPayload),
       signal: controller.signal,
     });
 
     clearTimeout(timer);
-    const latencyMs = Math.max(1, Math.round(performance.now() - startMs));
-    const isOk = response.ok;
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs)
+    );
+    const rawProbeText = await response.text().catch(() => '');
+    let jsonProbe: any = null;
+    if (rawProbeText.trim() && !rawProbeText.trim().startsWith('<')) {
+      try {
+        jsonProbe = JSON.parse(rawProbeText);
+      } catch {
+        jsonProbe = null;
+      }
+    }
+
+    const headerTargetUrl = response.headers?.get?.('x-geolatina-target-url') || '';
+    const headerApiKeySource = (response.headers?.get?.('x-geolatina-apikey-source') || '') as
+      | 'client'
+      | 'server_env'
+      | 'missing'
+      | '';
+    const headerApiKeyMasked = response.headers?.get?.('x-geolatina-apikey-masked') || '';
+
+    const resolvedTargetUrl =
+      headerTargetUrl || (cleanBaseUrl ? directUrl : targetUrl);
+    const apiKeySource: 'client' | 'server_env' | 'missing' =
+      headerApiKeySource === 'client' ||
+      headerApiKeySource === 'server_env' ||
+      headerApiKeySource === 'missing'
+        ? headerApiKeySource
+        : cleanApiKey
+        ? 'client'
+        : 'missing';
+    const apiKeyPresent = apiKeySource !== 'missing';
+    const apiKeyMasked =
+      headerApiKeyMasked ||
+      (cleanApiKey ? maskApiKeyForDiagnostic(cleanApiKey) : 'No configurada');
+
+    const isUnconfigured =
+      jsonProbe?.code === 'SYSPRO_UNCONFIGURED' ||
+      jsonProbe?.code === 'SYSPRO_INVALID_BASE_URL' ||
+      jsonProbe?.configured === false;
+    const isUpstreamUnreachable =
+      jsonProbe?.reachable === false ||
+      jsonProbe?.code === 'SYSPRO_TIMEOUT' ||
+      jsonProbe?.code === 'SYSPRO_UNREACHABLE';
+    const isOk = response.ok && !isUnconfigured && !isUpstreamUnreachable;
+    const effectiveStatus = isUpstreamUnreachable
+      ? typeof jsonProbe?.upstreamStatus === 'number'
+        ? jsonProbe.upstreamStatus
+        : null
+      : isUnconfigured && jsonProbe?.code === 'SYSPRO_UNCONFIGURED'
+      ? 0
+      : response.status;
+
+    const realServerMessage = isOk
+      ? Array.isArray(jsonProbe)
+        ? `Respuesta válida de LatinaWebApi (${jsonProbe.length} registros)`
+        : extractRealServerErrorMessage(jsonProbe, rawProbeText, response.status)
+      : extractRealServerErrorMessage(jsonProbe, rawProbeText, effectiveStatus ?? response.status);
 
     return {
       ok: isOk,
       timestamp: new Date().toLocaleTimeString(),
       targetUrl,
+      resolvedTargetUrl,
       latencyMs,
-      httpStatus: response.status,
-      statusText: isOk ? 'Syspro Users API Operativa' : response.statusText,
+      httpStatus: effectiveStatus,
+      statusText: isOk
+        ? 'Syspro Users API Operativa'
+        : isUnconfigured
+        ? jsonProbe?.code === 'SYSPRO_INVALID_BASE_URL'
+          ? 'URL Base inválida o bloqueada'
+          : 'Pendiente configurar SYSPRO_API_BASE_URL'
+        : isUpstreamUnreachable
+        ? jsonProbe?.code === 'SYSPRO_TIMEOUT'
+          ? 'Timeout conectando con Syspro'
+          : 'Servidor Syspro inaccesible'
+        : response.statusText || `HTTP ${response.status}`,
       corsBlocked: false,
-      networkError: false,
-      serverReachable: true,
+      networkError: isUpstreamUnreachable,
+      serverReachable: !isUnconfigured && !isUpstreamUnreachable,
+      realServerMessage,
+      apiKeyPresent,
+      apiKeyMasked,
+      apiKeySource,
       diagnosticSummary: isOk
         ? `Conexión exitosa con Syspro Users API (${latencyMs} ms) — HTTP ${response.status}`
-        : `Servidor Syspro respondió con código HTTP ${response.status}`,
+        : isUnconfigured || isUpstreamUnreachable
+        ? realServerMessage
+        : `HTTP ${response.status}: ${realServerMessage}`,
       technicalDetails: [
-        `URL verificada: ${targetUrl}`,
-        `Host base configurado: ${config.baseUrl}`,
-        `Endpoint de autenticación: ${config.authEndpoint || '/api/syspro/users'}`,
+        `URL exacta consultada: ${resolvedTargetUrl}`,
+        `Código HTTP: ${effectiveStatus ?? 'SIN_RESPUESTA'}${
+          !isUpstreamUnreachable && response.statusText ? ` ${response.statusText}` : ''
+        }`,
+        `Mensaje del servidor: ${realServerMessage}`,
+        `API Key: ${
+          apiKeySource === 'client'
+            ? `Presente en sesión (${apiKeyMasked})`
+            : apiKeySource === 'server_env'
+            ? `Presente en servidor SYSPRO_API_KEY (${apiKeyMasked})`
+            : 'No configurada en el servidor (SYSPRO_API_KEY)'
+        }`,
         `Tiempo de respuesta: ${latencyMs} ms`,
-        `Código HTTP: ${response.status} ${response.statusText}`,
-        `ApiKey activa: ${config.apiKey ? config.apiKey.slice(0, 10) + '...' : 'x7mRjQiJPb...'}`,
       ],
     };
   } catch (err: any) {
     clearTimeout(timer);
-    const latencyMs = Math.max(1, Math.round(performance.now() - startMs));
+    const latencyMs = Math.max(
+      1,
+      Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs)
+    );
     const isTimeout = err?.name === 'AbortError';
-    const isCorsOrNetwork = !isTimeout && (err instanceof TypeError || String(err?.message).includes('Failed to fetch'));
+    const isCorsOrNetwork =
+      !isTimeout && (err instanceof TypeError || String(err?.message).includes('Failed to fetch'));
+    const realErr = err?.message || 'Error de red o CORS al conectar con Syspro';
+    const resolvedTargetUrl = cleanBaseUrl ? directUrl : targetUrl;
 
     return {
       ok: false,
       timestamp: new Date().toLocaleTimeString(),
       targetUrl,
+      resolvedTargetUrl,
       latencyMs,
       httpStatus: null,
       statusText: isTimeout ? 'TIMEOUT' : 'RED / FALLO DE CONEXIÓN',
       corsBlocked: isCorsOrNetwork,
       networkError: true,
       serverReachable: false,
+      realServerMessage: realErr,
+      apiKeyPresent: Boolean(cleanApiKey),
+      apiKeyMasked: maskApiKeyForDiagnostic(cleanApiKey),
+      apiKeySource: cleanApiKey ? 'client' : 'missing',
       diagnosticSummary: isTimeout
         ? `Timeout tras ${latencyMs} ms: El servidor Syspro no respondió dentro del límite (${config.timeoutMs} ms).`
-        : `No se pudo conectar con el servidor Syspro (${latencyMs} ms). Verifique la red o enlace con ${config.baseUrl}.`,
+        : `No se pudo conectar con el servidor Syspro (${latencyMs} ms): ${realErr}`,
       technicalDetails: [
-        `URL objetivo: ${targetUrl}`,
+        `URL exacta consultada: ${resolvedTargetUrl}`,
         `Tiempo transcurrido: ${latencyMs} ms`,
-        `Detalle del error: ${err?.message || 'Error de red al conectar con Syspro'}`,
-        `Host remoto: ${config.baseUrl}`,
+        `Detalle del error: ${realErr}`,
+        `API Key local: ${maskApiKeyForDiagnostic(cleanApiKey)}`,
       ],
     };
   }
@@ -1144,8 +1426,10 @@ export async function pingLatinaApiServer(config: LatinaSysConfig): Promise<Ping
 
 /**
  * Motor Principal de Autenticación de Usuarios Syspro (LatinaSoft)
- * Integra endpoint POST /api/syspro/users con { user, pass, ApiKey }
- * Valida que si la API responde con arreglo vacío [], las credenciales son incorrectas.
+ * Integra endpoint POST /api/syspro/users con { user, pass, ApiKey, apiKey } + cabecera X-API-KEY.
+ * - Aplica .trim() al usuario y API Key (sin alterar mayúsculas/minúsculas de la contraseña).
+ * - Si el servidor responde HTTP 401 con el usuario en minúsculas, reintenta automáticamente una vez en MAYÚSCULAS.
+ * - Nunca enmascara el mensaje real de error devuelto por el servidor en 401/403/4xx/5xx.
  */
 export async function authenticateLatinaUser(
   credentials: {
@@ -1158,14 +1442,31 @@ export async function authenticateLatinaUser(
 ): Promise<{
   ok: boolean;
   session?: LatinaUserSession;
+  adminToken?: string;
   error?: string;
   latencyMs: number;
   httpStatus?: number;
 }> {
   const cleanUser = (credentials.usuario || '').trim();
-  const cleanPassword = credentials.password || '';
+  const cleanPassword = credentials.password ?? '';
   const cleanSucursal = (credentials.sucursal || config.defaultSucursal).trim();
-  const effectiveApiKey = (credentials.apiKey || config.apiKey || 'x7mRjQiJPbKUYECIETn0vNpNIH29ajAI').trim();
+
+  // Resolver API Key limpia (Config API en memoria -> localStorage -> fallback servidor SYSPRO_API_KEY)
+  const storedConfig = loadSysConfig();
+  const effectiveApiKey = (
+    credentials.apiKey ||
+    config.apiKey ||
+    storedConfig.apiKey ||
+    ''
+  ).trim();
+  const effectiveBaseUrl = (config.baseUrl || storedConfig.baseUrl || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const effectiveAuthEndpoint = (
+    config.authEndpoint ||
+    storedConfig.authEndpoint ||
+    '/api/syspro/users'
+  ).trim() || '/api/syspro/users';
 
   if (!cleanUser || !cleanPassword) {
     return {
@@ -1175,7 +1476,7 @@ export async function authenticateLatinaUser(
     };
   }
 
-  const startMs = performance.now();
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   // 1. Verificar si es la Credencial Técnica de Sistemas (si está habilitada en configuración)
   if (
@@ -1198,139 +1499,239 @@ export async function authenticateLatinaUser(
       expiresAt: now + config.sessionExpirationHours * 3600 * 1000,
       authMode: 'CREDENCIAL_TECNICA_SISTEMAS',
       mappedGeoLatinaRole: 'DIRECTOR_GENERAL',
-      mappedGeoLatinaUserId: 'usr-dir',
+      mappedGeoLatinaUserId: 'syspro-tech-root',
     };
 
     return {
       ok: true,
       session: techSession,
-      latencyMs: Math.max(12, Math.round(performance.now() - startMs)),
+      latencyMs: Math.max(
+        12,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs)
+      ),
       httpStatus: 200,
     };
   }
 
   // 2. Autenticación en vivo contra Syspro Users API:
-  // Si estamos en un navegador web, intentamos el proxy local '/api/syspro/users' primero
-  // para blindar contra bloqueos de Mixed Content (HTTPS -> HTTP) o restricciones CORS.
+  // En navegador web, SIEMPRE usamos primero el proxy local '/api/syspro/users' del servidor Express
+  // para evitar bloqueos CORS (en HTTP y HTTPS) y Mixed Content, reenviando x-syspro-target-base y x-syspro-login-path.
   const isBrowser = typeof window !== 'undefined';
-  const isBrowserHttps = isBrowser && window.location.protocol === 'https:';
+  const proxyUrl = '/api/syspro/users';
+  const directUrl = buildApiUrl(effectiveBaseUrl, effectiveAuthEndpoint);
 
-  const primaryUrl = isBrowserHttps
-    ? '/api/syspro/users'
-    : buildApiUrl(config.baseUrl, config.authEndpoint || '/api/syspro/users');
-  const fallbackUrl = buildApiUrl(config.baseUrl, config.authEndpoint || '/api/syspro/users');
+  const primaryUrl = isBrowser ? proxyUrl : directUrl;
+  const fallbackUrl =
+    isBrowser && window.location.protocol === 'https:' ? proxyUrl : directUrl;
 
   const timeoutMs = Math.max(1500, config.timeoutMs || 10000);
-  const sysproPayload = {
-    user: cleanUser,
-    pass: cleanPassword,
-    ApiKey: effectiveApiKey,
-  };
 
-  const attemptFetch = async (targetUrl: string) => {
+  const executeAuthRequest = async (
+    targetUrl: string,
+    usernameToSend: string
+  ): Promise<Response> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetch(targetUrl, {
+      const reqHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      if (effectiveApiKey) {
+        reqHeaders['X-API-KEY'] = effectiveApiKey;
+        reqHeaders['X-Latina-ApiKey'] = effectiveApiKey;
+      }
+      if (targetUrl.startsWith('/api/')) {
+        if (effectiveBaseUrl) {
+          reqHeaders['x-syspro-target-base'] = effectiveBaseUrl;
+        }
+        if (effectiveAuthEndpoint.startsWith('/')) {
+          reqHeaders['x-syspro-login-path'] = effectiveAuthEndpoint;
+        }
+      }
+      const payload = buildLoginRequestPayload({
+        user: usernameToSend,
+        pass: cleanPassword,
+        apiKey: effectiveApiKey,
+      });
+      const res = await fetch(targetUrl, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
-        body: JSON.stringify(sysproPayload),
+        headers: reqHeaders,
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       clearTimeout(timer);
-      return response;
+      return res;
     } catch (e) {
       clearTimeout(timer);
       throw e;
     }
   };
 
-  let response: Response | null = null;
-  try {
-    response = await attemptFetch(primaryUrl);
-  } catch {
-    if (primaryUrl !== fallbackUrl) {
-      try {
-        response = await attemptFetch(fallbackUrl);
-      } catch {
-        // Red no alcanzable
+  const tryFetchWithFallback = async (
+    usernameToSend: string
+  ): Promise<{ response: Response | null; networkError: string | null }> => {
+    try {
+      const res = await executeAuthRequest(primaryUrl, usernameToSend);
+      return { response: res, networkError: null };
+    } catch (primaryErr: any) {
+      if (primaryUrl !== fallbackUrl) {
+        try {
+          const res = await executeAuthRequest(fallbackUrl, usernameToSend);
+          return { response: res, networkError: null };
+        } catch (fallbackErr: any) {
+          return {
+            response: null,
+            networkError: fallbackErr?.message || primaryErr?.message || 'Error de red',
+          };
+        }
       }
+      return {
+        response: null,
+        networkError: primaryErr?.message || 'Error de red',
+      };
+    }
+  };
+
+  let usedUser = cleanUser;
+  let { response, networkError } = await tryFetchWithFallback(usedUser);
+
+  // Reintento automático único en MAYÚSCULAS si el servidor devuelve HTTP 401 y el usuario tenía minúsculas
+  const upperUser = cleanUser.toUpperCase();
+  if (response && response.status === 401 && cleanUser !== upperUser) {
+    const retryAttempt = await tryFetchWithFallback(upperUser);
+    if (retryAttempt.response) {
+      response = retryAttempt.response;
+      usedUser = upperUser;
     }
   }
 
-  const latencyMs = Math.max(1, Math.round(performance.now() - startMs));
+  const latencyMs = Math.max(
+    1,
+    Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs)
+  );
 
-  if (response && response.ok) {
-    let json: any = null;
-    try {
-      json = await response.json();
-    } catch {
+  if (response) {
+    const rawBodyText = await response.text().catch(() => '');
+    let parsedBody: any = null;
+    if (rawBodyText.trim() && !rawBodyText.trim().startsWith('<')) {
+      try {
+        parsedBody = JSON.parse(rawBodyText);
+      } catch {
+        parsedBody = null;
+      }
+    }
+
+    if (response.ok) {
+      if (parsedBody === null) {
+        return {
+          ok: false,
+          error: `HTTP ${response.status}: El servidor Syspro devolvió una respuesta que no es JSON válido (${extractRealServerErrorMessage(null, rawBodyText, response.status)}).`,
+          latencyMs,
+          httpStatus: response.status,
+        };
+      }
+
+      const adminTokenHeader = response.headers?.get?.('X-GeoLatina-Admin-Token') || undefined;
+
+      // Regla crítica del contrato Syspro:
+      // Si devuelve arreglo vacío [], las credenciales son incorrectas.
+      if (Array.isArray(parsedBody)) {
+        if (parsedBody.length === 0) {
+          return {
+            ok: false,
+            error: 'Credenciales incorrectas: El usuario o contraseña ingresados no son válidos en Syspro.',
+            latencyMs,
+            httpStatus: 200,
+          };
+        }
+
+        const adapted = adaptLatinaApiResponse(parsedBody, config, usedUser, cleanSucursal);
+        if (adapted) {
+          return {
+            ok: true,
+            session: adapted,
+            adminToken: adminTokenHeader,
+            latencyMs,
+            httpStatus: 200,
+          };
+        }
+      } else if (typeof parsedBody === 'object' && parsedBody !== null) {
+        const adapted = adaptLatinaApiResponse(parsedBody, config, usedUser, cleanSucursal);
+        if (adapted) {
+          return {
+            ok: true,
+            session: adapted,
+            adminToken: adminTokenHeader,
+            latencyMs,
+            httpStatus: response.status,
+          };
+        }
+      }
+
+      const realMessage = extractRealServerErrorMessage(parsedBody, rawBodyText, response.status);
       return {
         ok: false,
-        error: 'El servidor Syspro devolvió una respuesta que no es JSON válido.',
+        error: realMessage || 'Credenciales rechazadas por Syspro o estructura JSON no reconocida.',
         latencyMs,
         httpStatus: response.status,
       };
     }
 
-    // Regla crítica indicada por el usuario:
-    // "Recordar que si no trae informacion y el arreglo es vacio[] es porque estan mal las credenciales."
-    if (Array.isArray(json)) {
-      if (json.length === 0) {
-        return {
-          ok: false,
-          error: 'Credenciales incorrectas: El usuario o contraseña ingresados no son válidos en Syspro.',
-          latencyMs,
-          httpStatus: 200,
-        };
-      }
+    // Respuestas HTTP no exitosas (401, 403, 400, 404, 405, 500, 502, 503, 504...):
+    // NUNCA enmascarar el mensaje real del servidor con un texto genérico.
+    const realServerError = extractRealServerErrorMessage(parsedBody, rawBodyText, response.status);
+    const hasHttpPrefix = new RegExp(`HTTP\\s+${response.status}`, 'i').test(realServerError);
 
-      const adapted = adaptLatinaApiResponse(json, config, cleanUser, cleanSucursal);
-      if (adapted) {
-        return {
-          ok: true,
-          session: adapted,
-          latencyMs,
-          httpStatus: 200,
-        };
-      }
-    } else if (typeof json === 'object' && json !== null) {
-      const adapted = adaptLatinaApiResponse(json, config, cleanUser, cleanSucursal);
-      if (adapted) {
-        return {
-          ok: true,
-          session: adapted,
-          latencyMs,
-          httpStatus: response.status,
-        };
-      }
+    if (response.status < 500 || config.operationMode !== 'HYBRID_CONTINGENCY') {
+      return {
+        ok: false,
+        error: hasHttpPrefix ? realServerError : `HTTP ${response.status}: ${realServerError}`,
+        latencyMs,
+        httpStatus: response.status,
+      };
     }
-
-    return {
-      ok: false,
-      error: 'Credenciales rechazadas por Syspro o estructura JSON no reconocida.',
-      latencyMs,
-      httpStatus: response.status,
-    };
   }
 
-  if (response && (response.status === 401 || response.status === 403)) {
-    return {
-      ok: false,
-      error: `Acceso denegado por servidor Syspro (HTTP ${response.status}): Usuario o contraseña inválidos.`,
-      latencyMs,
-      httpStatus: response.status,
-    };
+  // 3. Respaldo de contingencia local SOLO si el modo es HYBRID_CONTINGENCY y Syspro no es alcanzable
+  // (NUNCA se ejecuta si Syspro respondió [] o 4xx).
+  if (config.operationMode === 'HYBRID_CONTINGENCY' && (!response || response.status >= 500)) {
+    const localMatch = AUTHORIZED_CONTINGENCY_USERS.find(
+      (u) => u.usuario.toLowerCase() === cleanUser.toLowerCase() && u.password === cleanPassword
+    );
+    if (localMatch) {
+      const now = Date.now();
+      return {
+        ok: true,
+        session: {
+          usuario: localMatch.usuario,
+          nombreCompleto: localMatch.nombreCompleto,
+          rol: localMatch.rol,
+          hierarchyLevel: getRoleHierarchyLevel(localMatch.rol, localMatch.usuario),
+          admUserRole: localMatch.admUserRole,
+          permisos: localMatch.permisos,
+          token: `latina-contingency-${now}`,
+          sucursal: cleanSucursal || localMatch.sucursal,
+          aplicacion: 'GEOLATINA',
+          timestamp: now,
+          expiresAt: now + config.sessionExpirationHours * 3600 * 1000,
+          authMode: 'CONTINGENCIA_LOCAL',
+          mappedGeoLatinaRole: localMatch.mappedGeoLatinaRole,
+          mappedGeoLatinaUserId: localMatch.mappedGeoLatinaUserId,
+        },
+        latencyMs,
+        httpStatus: 200,
+      };
+    }
   }
 
-  // 3. Si falló la conexión por red hacia el servidor Syspro
+  // 4. Si falló la conexión por red hacia el servidor Syspro
+  const targetLabel = effectiveBaseUrl || DEFAULT_SYSPRO_API_BASE_URL;
   return {
     ok: false,
-    error: `No fue posible conectar con el servidor Syspro (${config.baseUrl}). Verifique que la IP y puerto estén en línea o use Configuración de Sistema.`,
+    error: `No fue posible conectar con el servidor Syspro (${targetLabel})${networkError ? `: ${networkError}` : ''}. Verifique la disponibilidad del servidor o contacte a Sistemas.`,
     latencyMs,
+    httpStatus: response?.status,
   };
 }
 
@@ -1347,6 +1748,15 @@ export function buildAndroidCapacitorConfigBundle(config: LatinaSysConfig): {
   const targetUrl = (config.apkTargetWebUrl || 'https://geolatina.ai.studio/').trim();
   const cleanVersion = (config.apkVersion || 'v2.4.0').replace(/^v/i, '');
 
+  let configuredApiHost: string | null = null;
+  try {
+    if (config.baseUrl) {
+      configuredApiHost = new URL(config.baseUrl).hostname || null;
+    }
+  } catch {
+    configuredApiHost = null;
+  }
+
   const capacitorConfigJson = {
     appId: 'com.industriallatina.geolatina',
     appName: 'GEOLATINA',
@@ -1359,7 +1769,7 @@ export function buildAndroidCapacitorConfigBundle(config: LatinaSysConfig): {
       allowNavigation: [
         'geolatina.ai.studio',
         '*.run.app',
-        '181.78.203.134',
+        ...(configuredApiHost ? [configuredApiHost] : []),
         '*.industriallatina.com',
         'maps.googleapis.com',
       ],

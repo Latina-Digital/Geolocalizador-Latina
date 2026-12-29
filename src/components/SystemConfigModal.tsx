@@ -49,6 +49,14 @@ import {
   RefreshCw,
   Smartphone,
 } from 'lucide-react';
+import { ModalShell } from './ui/OverlayPrimitives';
+import { validateWindowsInstallerUrl } from '../services/windowsDesktopInstallerEngine';
+import {
+  RuntimeErrorEntry,
+  clearRuntimeErrorLogs,
+  getRuntimeErrorLogs,
+  subscribeRuntimeErrorLogs,
+} from '../services/runtimeErrorLogService';
 
 type ConfigTabId = 'interconexion' | 'seguridad' | 'mapeo' | 'diagnostico' | 'apk_movil';
 
@@ -64,9 +72,15 @@ export const SystemConfigModal: React.FC = () => {
     resetSysConfigToDefaults,
     runServerPing,
     lastPingResult,
+    telemetryLogs,
+    clearTelemetryLogs,
+    liveLocationsSummary,
+    refreshLiveLocationsNow,
   } = useGeoLatinaSystem();
 
-  const [activeTab, setActiveTab] = useState<ConfigTabId>(sysConfigInitialTab || 'interconexion');
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(
+    sysConfigInitialTab === 'apk_movil' ? 'apk_movil' : 'diagnostico'
+  );
   const [draft, setDraft] = useState<LatinaSysConfig>(config);
   const [showApiKey, setShowApiKey] = useState(false);
   const [showGoogleMapsKey, setShowGoogleMapsKey] = useState(true);
@@ -90,6 +104,15 @@ export const SystemConfigModal: React.FC = () => {
   // Google Maps Platform 4-API Health Diagnostic state
   const [isCheckingGmpApis, setIsCheckingGmpApis] = useState(false);
   const [gmpHealth, setGmpHealth] = useState<GmpPlatformHealthSummary | null>(null);
+  const [runtimeErrors, setRuntimeErrors] = useState<RuntimeErrorEntry[]>(() =>
+    getRuntimeErrorLogs()
+  );
+
+  useEffect(() => {
+    return subscribeRuntimeErrorLogs((entries) => {
+      setRuntimeErrors(entries);
+    });
+  }, []);
 
   const handleCheckGmpApis = async (overrideKey?: string) => {
     setIsCheckingGmpApis(true);
@@ -115,7 +138,7 @@ export const SystemConfigModal: React.FC = () => {
       {
         estado: true,
         CodUsuario: 'USR-045',
-        NombreUsuario: 'Ing. Roberto Alcívar',
+        NombreUsuario: 'Usuario Corporativo SYSPRO',
         Perfil: 'ADMINISTRADOR',
         ListaPermisos: ['GEOLATINA_TOTAL_CONTROL', 'ADM_CONFIG_SISTEMA', 'ADM_GEOCERCAS_WRITE'],
         TokenSesion: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.LatinaSoftIIS',
@@ -193,7 +216,7 @@ export const SystemConfigModal: React.FC = () => {
       setDraft(config);
       setPingResult(lastPingResult);
       setSaveBanner(null);
-      setActiveTab(sysConfigInitialTab || 'interconexion');
+      setActiveTab(sysConfigInitialTab === 'apk_movil' ? 'apk_movil' : 'diagnostico');
       // Ejecutar diagnóstico de las 4 APIs de Google Maps Platform al abrir el modal
       runGoogleMapsPlatformHealthCheck(config.googleMapsApiKey).then((summary) => {
         setGmpHealth(summary);
@@ -314,125 +337,81 @@ export const SystemConfigModal: React.FC = () => {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sys-config-modal-title"
+    <ModalShell
+      isOpen={isSysConfigOpen}
+      onClose={closeSysConfigModal}
+      title="Configuración de conexiones y sistemas"
+      subtitle={`Área TIC · Operador: ${user?.usuario || 'Admin'} (${user?.rol || 'TIC'})`}
+      icon={<Settings className="w-5 h-5 text-amber-500" />}
+      maxWidthClass="max-w-4xl"
+      bodyClassName="flex-1 overflow-y-auto geo-touch-scroll-y overflow-x-hidden px-3.5 sm:px-6 pb-5 pt-0 bg-slate-900 text-slate-100"
+      footer={
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            Última actualización: {new Date(draft.lastUpdated).toLocaleString()}
+          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={closeSysConfigModal}
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              Cerrar
+            </button>
+            <button
+              type="submit"
+              form="geolatina-sys-config-form"
+              className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-lg text-sm font-semibold bg-[#D32F2F] hover:bg-red-700 text-white shadow-sm flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Save className="w-4 h-4" />
+              <span>Guardar cambios</span>
+            </button>
+          </div>
+        </div>
+      }
     >
-      <div className="geo-modal-fullviewport bg-[#1E293B] border border-slate-700/90 rounded-2xl w-[96vw] max-w-[96vw] h-[92dvh] max-h-[92dvh] shadow-2xl overflow-hidden flex flex-col">
-        {/* Corporate Modal Header */}
-        <div className="bg-[#0A2540] px-6 py-4 border-b border-slate-700/80 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-              <Settings className="w-5 h-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 id="sys-config-modal-title" className="text-base sm:text-lg font-bold text-white tracking-tight">
-                  Configuración de Conexiones — Área de TIC
-                </h2>
-                <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 text-[10px] font-mono font-bold">
-                  EXCLUSIVO PERFIL ADMIN · USUARIO XBRIONES
-                </span>
-              </div>
-              <p className="text-xs text-slate-300 mt-0.5">
-                Interconexión Syspro API (`POST /api/syspro/users`), Google Maps API Key y persistencia `geolatina_sys_config` · Operador: <strong className="text-amber-300">{user?.usuario} ({user?.rol})</strong>
-              </p>
-            </div>
-          </div>
+      {/* 2 Navigation Tabs (API configuration is preconfigured on server and hidden from UI) */}
+      <div className="sticky top-0 z-10 -mx-3.5 sm:-mx-6 mb-5 bg-slate-950 px-3.5 sm:px-6 border-b border-slate-800 flex overflow-x-auto geo-touch-scroll sm:grid sm:grid-cols-2 gap-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('diagnostico')}
+          className={`shrink-0 min-h-[44px] sm:min-h-0 px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            activeTab === 'diagnostico'
+              ? 'border-amber-500 text-amber-400 bg-slate-900/60'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5 shrink-0" />
+          <span>Diagnóstico</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={closeSysConfigModal}
-            aria-label="Cerrar Configuración de Sistema"
-            className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        <button
+          type="button"
+          data-testid="sysconfig-tab-apk"
+          onClick={() => setActiveTab('apk_movil')}
+          className={`shrink-0 min-h-[44px] sm:min-h-0 px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            activeTab === 'apk_movil'
+              ? 'border-emerald-400 text-emerald-300 bg-emerald-950/30'
+              : 'border-transparent text-emerald-400/80 hover:text-emerald-300'
+          }`}
+        >
+          <Smartphone className="w-3.5 h-3.5 shrink-0" />
+          <span>App Android</span>
+        </button>
+      </div>
+
+      {/* Save confirmation banner */}
+      {saveBanner && (
+        <div className="mb-4 rounded-xl bg-emerald-950/80 border border-emerald-700/60 px-4 py-2.5 flex items-center gap-2 text-xs text-emerald-200">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{saveBanner}</span>
         </div>
+      )}
 
-        {/* 5 Navigation Tabs */}
-        <div className="bg-[#0F172A] px-4 sm:px-6 border-b border-slate-800 grid grid-cols-2 sm:grid-cols-5 gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => setActiveTab('interconexion')}
-            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeTab === 'interconexion'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Server className="w-3.5 h-3.5 shrink-0" />
-            <span>A. Interconexión API</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('seguridad')}
-            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeTab === 'seguridad'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Shield className="w-3.5 h-3.5 shrink-0" />
-            <span>B. Seguridad y Red</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('mapeo')}
-            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeTab === 'mapeo'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <FileJson className="w-3.5 h-3.5 shrink-0" />
-            <span>C. Mapeo JSON</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('diagnostico')}
-            className={`px-3 py-3 text-xs font-semibold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeTab === 'diagnostico'
-                ? 'border-amber-500 text-amber-400 bg-slate-900/60'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 shrink-0" />
-            <span>D. Diagnóstico y Respaldo</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="sysconfig-tab-apk"
-            onClick={() => setActiveTab('apk_movil')}
-            className={`px-3 py-3 text-xs font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
-              activeTab === 'apk_movil'
-                ? 'border-emerald-400 text-emerald-300 bg-emerald-950/30'
-                : 'border-transparent text-emerald-400/80 hover:text-emerald-300'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span>App Android (PWA / APK)</span>
-          </button>
-        </div>
-
-        {/* Save confirmation banner */}
-        {saveBanner && (
-          <div className="bg-emerald-950/90 border-b border-emerald-700/60 px-6 py-2.5 flex items-center gap-2 text-xs text-emerald-200 shrink-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{saveBanner}</span>
-          </div>
-        )}
-
-        {/* Form Body */}
-        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* TAB A: INTERCONEXIÓN API LATINASOFT */}
-          {activeTab === 'interconexion' && (
+      {/* Form Body */}
+      <form id="geolatina-sys-config-form" onSubmit={handleSave} className="space-y-6">
+        {/* TAB A: INTERCONEXIÓN API LATINASOFT */}
+        {activeTab === 'interconexion' && (
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-700/70">
                 <div>
@@ -568,6 +547,151 @@ export const SystemConfigModal: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {/* Sección Directorio SYSPRO & Telemetría GPS en Tiempo Real */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-700/80">
+                  <div>
+                    <label htmlFor="cfg-syspro-users-endpoint" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                      Endpoint Directorio Usuarios SYSPRO
+                    </label>
+                    <input
+                      id="cfg-syspro-users-endpoint"
+                      type="text"
+                      value={draft.sysproUsersEndpoint || '/api/syspro/users'}
+                      onChange={(e) => setDraft({ ...draft, sysproUsersEndpoint: e.target.value })}
+                      placeholder="/api/syspro/users"
+                      className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="cfg-telemetry-sync-endpoint" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                      Endpoint Telemetría GPS Tiempo Real
+                    </label>
+                    <input
+                      id="cfg-telemetry-sync-endpoint"
+                      type="text"
+                      value={draft.ubicacionesSyncEndpoint || '/api/syspro/geolatina/ubicaciones/sync'}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          ubicacionesSyncEndpoint: e.target.value,
+                          telemetrySyncEndpoint: e.target.value,
+                        })
+                      }
+                      placeholder="/api/syspro/geolatina/ubicaciones/sync"
+                      className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="cfg-telemetry-poll" className="block text-xs font-semibold text-slate-200 mb-1.5">
+                      Frecuencia GPS en Mapa (segundos)
+                    </label>
+                    <input
+                      id="cfg-telemetry-poll"
+                      type="number"
+                      min={3}
+                      max={60}
+                      value={draft.telemetryPollIntervalSec ?? 5}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          telemetryPollIntervalSec: Math.max(3, Math.min(60, Number(e.target.value) || 5)),
+                        })
+                      }
+                      className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Endpoints Persistencia Real de Recorridos GPS y Visitas (LatinaWebApi POST + apiKey + X-API-KEY) */}
+                <div
+                  data-testid="sysconfig-persistence-endpoints"
+                  className="pt-3 border-t border-slate-700/80 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                    <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wide">
+                      Persistencia Real LatinaWebApi (Recorridos GPS y Visitas · POST + apiKey + X-API-KEY)
+                    </h4>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      5 rutas configurables
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="cfg-ubicaciones-sync" className="block text-xs font-semibold text-slate-200 mb-1">
+                        Guardar punto de recorrido (Sync GPS)
+                      </label>
+                      <input
+                        id="cfg-ubicaciones-sync"
+                        type="text"
+                        value={draft.ubicacionesSyncEndpoint || '/api/syspro/geolatina/ubicaciones/sync'}
+                        onChange={(e) => setDraft({ ...draft, ubicacionesSyncEndpoint: e.target.value })}
+                        placeholder="/api/syspro/geolatina/ubicaciones/sync"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="cfg-ubicaciones-activas" className="block text-xs font-semibold text-slate-200 mb-1">
+                        Consultar activos en vivo
+                      </label>
+                      <input
+                        id="cfg-ubicaciones-activas"
+                        type="text"
+                        value={draft.ubicacionesActivasEndpoint || '/api/syspro/geolatina/ubicaciones/activas'}
+                        onChange={(e) => setDraft({ ...draft, ubicacionesActivasEndpoint: e.target.value })}
+                        placeholder="/api/syspro/geolatina/ubicaciones/activas"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="cfg-ubicaciones-historial" className="block text-xs font-semibold text-slate-200 mb-1">
+                        Consultar recorrido histórico del día
+                      </label>
+                      <input
+                        id="cfg-ubicaciones-historial"
+                        type="text"
+                        value={draft.ubicacionesHistorialEndpoint || '/api/syspro/geolatina/ubicaciones/historial'}
+                        onChange={(e) => setDraft({ ...draft, ubicacionesHistorialEndpoint: e.target.value })}
+                        placeholder="/api/syspro/geolatina/ubicaciones/historial"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="cfg-visitas-registrar" className="block text-xs font-semibold text-slate-200 mb-1">
+                        Registrar visita en cliente
+                      </label>
+                      <input
+                        id="cfg-visitas-registrar"
+                        type="text"
+                        value={draft.visitasRegistrarEndpoint || '/api/syspro/geolatina/visitas/registrar'}
+                        onChange={(e) => setDraft({ ...draft, visitasRegistrarEndpoint: e.target.value })}
+                        placeholder="/api/syspro/geolatina/visitas/registrar"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2">
+                      <label htmlFor="cfg-visitas-consultar" className="block text-xs font-semibold text-slate-200 mb-1">
+                        Consultar visitas registradas
+                      </label>
+                      <input
+                        id="cfg-visitas-consultar"
+                        type="text"
+                        value={draft.visitasConsultarEndpoint || '/api/syspro/geolatina/visitas/consultar'}
+                        onChange={(e) => setDraft({ ...draft, visitasConsultarEndpoint: e.target.value })}
+                        placeholder="/api/syspro/geolatina/visitas/consultar"
+                        className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
 
                 {/* Sección ERP/CRM e Inteligencia de Negocios (SQL Server / LatinaWebApi) */}
                 <div className="pt-3 border-t border-slate-700/80 space-y-3">
@@ -1485,6 +1609,117 @@ export const SystemConfigModal: React.FC = () => {
                 </div>
               </div>
 
+              {/* Consola Discreta de Diagnóstico de Telemetría GPS y Sincronización SYSPRO */}
+              <div
+                data-testid="telemetry-diagnostic-console"
+                className="bg-[#0F172A] border border-slate-800 rounded-xl p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-100 flex items-center gap-2">
+                      <Terminal className="w-4 h-4 text-sky-400" />
+                      <span>Consola de Diagnóstico — Telemetría GPS y SYSPRO (No bloqueante)</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      En línea: {liveLocationsSummary.totalOnline} · En ruta: {liveLocationsSummary.totalEnRuta} · Flota hoy: {liveLocationsSummary.totalKm} km
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => refreshLiveLocationsNow()}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Actualizar GPS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearTelemetryLogs}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                    >
+                      Limpiar consola
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 max-h-44 overflow-y-auto font-mono text-[11px] space-y-1.5">
+                  {telemetryLogs.length === 0 ? (
+                    <div className="text-slate-500">
+                      Sin incidentes registrados. El servicio LiveLocationService opera en segundo plano.
+                    </div>
+                  ) : (
+                    telemetryLogs.map((log) => (
+                      <div key={log.id} className="flex items-start gap-2">
+                        <span
+                          className={`shrink-0 font-bold ${
+                            log.level === 'ERROR'
+                              ? 'text-red-400'
+                              : log.level === 'WARN'
+                              ? 'text-amber-400'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          [{log.level}]
+                        </span>
+                        <span className="text-slate-500 shrink-0">
+                          {new Date(log.timestamp).toLocaleTimeString('es-EC')}
+                        </span>
+                        <span className="text-slate-200 break-words">
+                          {log.event}: {log.message}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Registro Interno de Errores Globales (window.onerror, unhandledrejection, ErrorBoundary — máx. 50 registros) */}
+              <div
+                data-testid="runtime-error-log-panel"
+                className="bg-[#0F172A] border border-slate-800 rounded-xl p-5 space-y-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-100 flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      <span>Registro Interno de Errores Globales ({runtimeErrors.length}/50)</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Captura automática de `window.onerror`, promesas rechazadas (`unhandledrejection`) y módulos protegidos por ErrorBoundary.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="clear-runtime-error-log-btn"
+                    onClick={() => clearRuntimeErrorLogs()}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Limpiar errores
+                  </button>
+                </div>
+
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 max-h-48 overflow-y-auto font-mono text-[11px] space-y-1.5">
+                  {runtimeErrors.length === 0 ? (
+                    <div className="text-emerald-400">
+                      0 errores globales capturados en esta sesión. Todos los escudos de estabilidad operan con normalidad.
+                    </div>
+                  ) : (
+                    runtimeErrors.map((errEntry) => (
+                      <div key={errEntry.id} className="border-b border-slate-800/80 pb-1.5 last:border-b-0 last:pb-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-red-400 font-bold shrink-0">[{errEntry.source}]</span>
+                          <span className="text-amber-300 shrink-0">{errEntry.scope}</span>
+                          <span className="text-slate-500 shrink-0">
+                            {new Date(errEntry.timestamp).toLocaleTimeString('es-EC')}
+                          </span>
+                        </div>
+                        <div className="text-slate-200 break-words mt-0.5">{errEntry.message}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
               {/* Exportar / Importar / Restaurar */}
               <div className="bg-[#0F172A] border border-slate-800 rounded-xl p-5 space-y-3">
                 <h4 className="text-xs font-bold text-slate-200">
@@ -1638,6 +1873,40 @@ export const SystemConfigModal: React.FC = () => {
                 </div>
               </div>
 
+              {/* Exclusivo XBRIONES: URL Instalador Escritorio Windows (.exe / .msix) */}
+              {isSuperAdminXbriones && (
+                <div
+                  data-testid="windows-installer-config-block"
+                  className="bg-slate-950/80 border border-sky-500/40 rounded-xl p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="cfg-windows-installer-url"
+                      className="text-xs font-bold text-sky-300"
+                    >
+                      Aplicativo de Escritorio Windows (.exe / .msix) — Exclusivo XBRIONES
+                    </label>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                      {validateWindowsInstallerUrl(draft.windowsInstallerUrl).isConfigured
+                        ? 'Instalador corporativo activo'
+                        : 'Modo PWA / Lanzador Windows'}
+                    </span>
+                  </div>
+                  <input
+                    id="cfg-windows-installer-url"
+                    data-testid="cfg-windows-installer-url"
+                    type="url"
+                    value={draft.windowsInstallerUrl || ''}
+                    onChange={(e) => setDraft({ ...draft, windowsInstallerUrl: e.target.value })}
+                    placeholder="https://tu-servidor/descargas/GEOLATINA_Desktop_Setup.exe"
+                    className="w-full bg-[#0F172A] border border-slate-700 rounded-lg px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
+                  />
+                  <p className="text-[11px] text-slate-400">
+                    Si queda vacío, el módulo de descarga exclusivo de <strong className="text-sky-300">XBRIONES</strong> ofrecerá instalación directa como App de Escritorio Windows (Edge/Chrome) y lanzador corporativo sin barra del navegador.
+                  </p>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label htmlFor="cfg-apk-target-web" className="block text-xs font-semibold text-slate-200 mb-1.5">
@@ -1752,32 +2021,7 @@ export const SystemConfigModal: React.FC = () => {
               </div>
             </div>
           )}
-
-          {/* Modal Footer Actions */}
-          <div className="pt-4 border-t border-slate-700/80 flex items-center justify-between gap-3">
-            <div className="text-[11px] text-slate-400 font-mono">
-              Última actualización: {new Date(draft.lastUpdated).toLocaleString()}
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={closeSysConfigModal}
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
-              >
-                Cerrar
-              </button>
-              <button
-                type="submit"
-                className="px-5 py-2 rounded-lg text-xs font-bold bg-[#D32F2F] hover:bg-red-600 text-white shadow-lg flex items-center gap-2 transition-colors"
-              >
-                <Save className="w-4 h-4" />
-                <span>Guardar Configuración en Sistema</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    </div>
+      </form>
+    </ModalShell>
   );
 };

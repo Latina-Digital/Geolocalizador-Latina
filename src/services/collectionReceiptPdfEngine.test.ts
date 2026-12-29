@@ -1,10 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { applyInvoiceFollowUpToCollection } from './commercialIntelligenceEngine';
 import {
-  INITIAL_CLIENT_PORTFOLIO,
-  INITIAL_RECEIVABLE_INVOICES,
-  applyInvoiceFollowUpToCollection,
-} from './commercialIntelligenceEngine';
+  TEST_CLIENT_PORTFOLIO,
+  TEST_RECEIVABLE_INVOICES,
+} from './commercialFixtures.test';
 import {
   CHEQUE_LEGAL_DISCLAIMER,
   CORPORATE_FOOTER_NOTE,
@@ -25,11 +25,11 @@ describe('collectionReceiptPdfEngine — Forma de Pago, Recálculo de Saldo y Re
   });
 
   it('recalcula saldos en Pago Parcial / Abono con Cheque Posfechado y preserva saldos en seguimiento sin cobro', () => {
-    const initialInv = INITIAL_RECEIVABLE_INVOICES[0]; // FAC-001-002-0089412: orig 18400, credits 3200, pending 15200
+    const initialInv = TEST_RECEIVABLE_INVOICES[0]; // FAC-001-002-0089412: orig 18400, credits 3200, pending 15200
     assert.equal(initialInv.pendingBalanceUsd, 15200);
 
     // 1. Seguimiento sin cobro real no debe descontar saldo
-    const noPayRes = applyInvoiceFollowUpToCollection(INITIAL_RECEIVABLE_INVOICES, {
+    const noPayRes = applyInvoiceFollowUpToCollection(TEST_RECEIVABLE_INVOICES, {
       invoiceId: initialInv.id,
       status: 'Contactado - Promesa de Pago',
       promiseDate: '2026-11-28',
@@ -48,7 +48,7 @@ describe('collectionReceiptPdfEngine — Forma de Pago, Recálculo de Saldo y Re
     assert.equal(noPayRes.createdFollowUp.isActualPayment, false);
 
     // 2. Pago Parcial / Abono con Cheque Posfechado descuenta saldo y guarda snapshot
-    const chequeRes = applyInvoiceFollowUpToCollection(INITIAL_RECEIVABLE_INVOICES, {
+    const chequeRes = applyInvoiceFollowUpToCollection(TEST_RECEIVABLE_INVOICES, {
       invoiceId: initialInv.id,
       status: 'Pago Parcial / Abono',
       promiseDate: '2026-12-05',
@@ -63,8 +63,8 @@ describe('collectionReceiptPdfEngine — Forma de Pago, Recálculo de Saldo y Re
       checkType: 'POSFECHADO',
       isActualPayment: true,
       officialReceiptCode: 'REC-2026-00001',
-      clientCode: INITIAL_CLIENT_PORTFOLIO[1].codigoLatinaSoft,
-      clientAddress: INITIAL_CLIENT_PORTFOLIO[1].direccion,
+      clientCode: TEST_CLIENT_PORTFOLIO[1].codigoLatinaSoft,
+      clientAddress: TEST_CLIENT_PORTFOLIO[1].direccion,
       registeredBy: 'Carlos Vera',
       registeredRole: 'EJECUTIVO_VENTAS',
     });
@@ -102,10 +102,10 @@ describe('collectionReceiptPdfEngine — Forma de Pago, Recálculo de Saldo y Re
   });
 
   it('genera plantilla HTML corporativa y documento jsPDF válido con todos los bloques y nota legal de cheque', () => {
-    const inv = INITIAL_RECEIVABLE_INVOICES[0];
-    const cli = INITIAL_CLIENT_PORTFOLIO.find((c) => c.id === inv.clientId);
+    const inv = TEST_RECEIVABLE_INVOICES[0];
+    const cli = TEST_CLIENT_PORTFOLIO.find((c) => c.id === inv.clientId);
     const { createdFollowUp, targetInvoice } = applyInvoiceFollowUpToCollection(
-      INITIAL_RECEIVABLE_INVOICES,
+      TEST_RECEIVABLE_INVOICES,
       {
         invoiceId: inv.id,
         status: 'Pago Parcial / Abono',

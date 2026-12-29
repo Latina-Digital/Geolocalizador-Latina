@@ -16,11 +16,10 @@ import {
   formatVisitActivitiesLabel,
   getVisitCombinedAmountUsd,
 } from '../services/routeActivityEngine';
+import { ModalShell } from './ui/OverlayPrimitives';
 import {
   FileText,
   Printer,
-  Download,
-  X,
   CheckCircle2,
   ShieldAlert,
   UserCheck,
@@ -53,7 +52,7 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
   const { user, uiConfig, recordAuditAction } = useGeoLatinaSystem();
   const [reportMode, setReportMode] = useState<NativeReportMode>(initialMode);
   const [focusedAgentId, setFocusedAgentId] = useState<string>(
-    selectedAgentId || agents[0]?.user.id || 'agt-1'
+    selectedAgentId || agents[0]?.user.id || ''
   );
   const [exportStatusMsg, setExportStatusMsg] = useState<string | null>(null);
 
@@ -184,101 +183,96 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-0 sm:p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="native-pdf-modal-title"
-    >
-      <div className="geo-modal-fullviewport bg-[#1E293B] border border-slate-700 rounded-2xl flex flex-col shadow-2xl overflow-hidden">
-        {/* Top Toolbar (No-Print) */}
-        <div className="bg-[#0A2540] px-4 sm:px-6 py-3.5 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0 no-print">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400">
-              <FileText className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 id="native-pdf-modal-title" className="text-sm sm:text-base font-bold text-white">
-                Generador Nativo de Informes PDF Estructurados y Autoajustables
-              </h2>
-              <p className="text-[11px] text-slate-300">
-                Motor HTML/CSS/JS Puro · Diagramación A4/Carta con ajuste fluido 100% sin recortes
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handlePrintNativeA4}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow transition-colors cursor-pointer min-h-[40px]"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Imprimir / Descargar PDF A4</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Cerrar vista previa de informe PDF"
-              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+    <ModalShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Vista previa de informe PDF"
+      subtitle="Elige el reporte que deseas imprimir o descargar"
+      maxWidthClass="max-w-4xl"
+      icon={<FileText className="w-5 h-5 text-amber-600 dark:text-amber-400" />}
+      headerActions={
+        <button
+          type="button"
+          onClick={handlePrintNativeA4}
+          className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <Printer className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Imprimir / PDF</span>
+        </button>
+      }
+      footer={
+        <div className="flex items-center justify-between gap-2 no-print">
+          <button
+            type="button"
+            onClick={handlePrintNativeA4}
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Imprimir o guardar PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
+          >
+            Cerrar
+          </button>
         </div>
-
-        {/* Report Selector Controls (No-Print) */}
-        <div className="bg-[#0F172A] px-4 sm:px-6 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0 no-print">
+      }
+    >
+      <div className="space-y-4">
+        {/* Selector de tipo de informe */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800 no-print">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setReportMode('ACTIVIDADES_EJECUTIVO')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                 reportMode === 'ACTIVIDADES_EJECUTIVO'
-                  ? 'bg-amber-500 text-slate-950 font-bold'
-                  : 'bg-slate-800 text-slate-300 hover:text-white'
+                  ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              1. Reporte Diario de Actividades
+              Actividades del día
             </button>
             <button
               type="button"
               onClick={() => setReportMode('HISTORIAL_BITACORA')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                 reportMode === 'HISTORIAL_BITACORA'
-                  ? 'bg-amber-500 text-slate-950 font-bold'
-                  : 'bg-slate-800 text-slate-300 hover:text-white'
+                  ? 'bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              2. Historial de Bitácora ({auditLogs.length})
+              Historial ({auditLogs.length})
             </button>
             <button
               type="button"
               onClick={() => setReportMode('ALERTAS_UBICACION_GPS')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
                 reportMode === 'ALERTAS_UBICACION_GPS'
-                  ? 'bg-[#D32F2F] text-white font-bold'
-                  : 'bg-slate-800 text-slate-300 hover:text-white'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
-              3. Reporte Alertas Anti-Fraude GPS ({fraudAlerts.length})
+              Alertas GPS ({fraudAlerts.length})
             </button>
           </div>
 
           {reportMode === 'ACTIVIDADES_EJECUTIVO' && (
             <div className="flex items-center gap-2 text-xs">
-              <label htmlFor="pdf-exec-select" className="text-slate-400 font-medium">
+              <label htmlFor="pdf-exec-select" className="text-slate-500 dark:text-slate-400">
                 Ejecutivo:
               </label>
               <select
                 id="pdf-exec-select"
                 value={focusedAgentId}
                 onChange={(e) => setFocusedAgentId(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
               >
                 {agents.map((ag) => (
                   <option key={ag.user.id} value={ag.user.id}>
-                    {ag.user.name} ({ag.user.zone})
+                    {ag.user.name}
                   </option>
                 ))}
               </select>
@@ -287,17 +281,17 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
         </div>
 
         {exportStatusMsg && (
-          <div className="bg-emerald-950/90 border-b border-emerald-700 px-6 py-2 text-xs text-emerald-200 flex items-center gap-2 shrink-0 no-print">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2 no-print">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>{exportStatusMsg}</span>
           </div>
         )}
 
-        {/* Interactive 100% Fluid A4 Document Preview Surface */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-slate-900/90 w-full">
+        {/* Vista previa A4 */}
+        <div className="p-3 sm:p-5 bg-slate-100 dark:bg-slate-950/70 rounded-xl border border-slate-200 dark:border-slate-800 w-full">
           <div
             id="geolatina-native-a4-printable"
-            className="bg-white text-slate-900 rounded-xl shadow-2xl w-full max-w-full p-4 sm:p-8 space-y-6 break-words [overflow-wrap:anywhere]"
+            className="bg-white text-slate-900 rounded-xl shadow-sm w-full max-w-full p-4 sm:p-8 space-y-6 break-words [overflow-wrap:anywhere]"
           >
             {/* Corporate Document Header */}
             <div className="border-b-2 border-[#0A2540] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -577,26 +571,7 @@ export const NativePdfReportModal: React.FC<NativePdfReportModalProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Sticky Bottom Close/Print Action Bar for Smartphones & Tablets (No-Print) */}
-        <div className="bg-[#0A2540] px-4 py-3 border-t border-slate-700 flex items-center justify-between gap-2 shrink-0 no-print">
-          <button
-            type="button"
-            onClick={handlePrintNativeA4}
-            className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer min-h-[44px]"
-          >
-            <Printer className="w-4 h-4" />
-            <span>Imprimir / Descargar PDF A4</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs border border-slate-600 cursor-pointer min-h-[44px]"
-          >
-            Cerrar Visor
-          </button>
-        </div>
       </div>
-    </div>
+    </ModalShell>
   );
 };

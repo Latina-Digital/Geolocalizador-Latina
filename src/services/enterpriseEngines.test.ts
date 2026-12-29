@@ -31,7 +31,7 @@ import {
   evaluateUnregisteredStopAtPoint,
   shouldRecordTrajectoryStep,
 } from './liveTrajectoryTracker';
-import { CARLOS_VISITS, INITIAL_AGENTS_STATE } from '../data/mockData';
+import { TEST_AGENTS_STATE, TEST_VISITS } from './commercialFixtures.test';
 
 test('GeoIntegrityGuard Heuristic #1 detects impossible teleportation speed (>130 km/h)', () => {
   const now = Date.now();
@@ -166,9 +166,9 @@ test('chunkRouteWaypoints splits >25 GPS points into sequential continuous stree
 });
 
 test('classifyVisitMarkerCategory assigns GREEN_EFFECTIVE, BLUE_FOLLOWUP, and RED_ALERT accurately', () => {
-  assert.equal(classifyVisitMarkerCategory(CARLOS_VISITS[0]), 'GREEN_EFFECTIVE');
-  assert.equal(classifyVisitMarkerCategory(CARLOS_VISITS[2]), 'BLUE_FOLLOWUP');
-  assert.equal(classifyVisitMarkerCategory(CARLOS_VISITS[3]), 'RED_ALERT');
+  assert.equal(classifyVisitMarkerCategory(TEST_VISITS[0]), 'GREEN_EFFECTIVE');
+  assert.equal(classifyVisitMarkerCategory(TEST_VISITS[2]), 'BLUE_FOLLOWUP');
+  assert.equal(classifyVisitMarkerCategory(TEST_VISITS[3]), 'RED_ALERT');
 });
 
 test('buildDirectionsRequestsForChunks builds sequential DirectionsRequest specs with stopover waypoints when points exceed 25', () => {
@@ -189,30 +189,28 @@ test('buildDirectionsRequestsForChunks builds sequential DirectionsRequest specs
 });
 
 test('HUD de Control Vital en Vivo filters executives by supervisor and recognizes battery % and online/offline state', () => {
-  const allAgentsList = Object.values(INITIAL_AGENTS_STATE);
-  const norteAgents = filterAgentsBySupervisorForHud(allAgentsList, 'usr-sup-norte');
+  const allAgentsList = Object.values(TEST_AGENTS_STATE);
+  const norteAgents = filterAgentsBySupervisorForHud(allAgentsList, 'sup-test-norte');
   assert.equal(norteAgents.length, 3);
   assert.deepEqual(
     norteAgents.map((a) => a.user.id),
-    ['agt-1', 'agt-2', 'agt-3']
+    ['exec-test-1', 'exec-test-2', 'exec-test-3']
   );
 
-  const surAgents = filterAgentsBySupervisorForHud(allAgentsList, 'usr-sup-sur');
+  const surAgents = filterAgentsBySupervisorForHud(allAgentsList, 'sup-test-sur');
   assert.equal(surAgents.length, 1);
-  assert.equal(surAgents[0].user.id, 'trans-1');
+  assert.equal(surAgents[0].user.id, 'exec-test-4');
 
-  // Carlos Vera (agt-1): 84% battery, en_cliente -> En Línea
-  const carlosVital = resolveExecutiveVitalTelemetry(norteAgents[0], null, true);
-  assert.equal(carlosVital.batteryPercent, 84);
-  assert.equal(carlosVital.batterySeverity, 'HIGH');
-  assert.equal(carlosVital.isOnline, true);
-  assert.equal(carlosVital.statusLabel, 'En Línea');
+  const exec1Vital = resolveExecutiveVitalTelemetry(norteAgents[0], null, true);
+  assert.equal(exec1Vital.batteryPercent, 84);
+  assert.equal(exec1Vital.batterySeverity, 'HIGH');
+  assert.equal(exec1Vital.isOnline, true);
+  assert.equal(exec1Vital.statusLabel, 'En Línea');
 
-  // Javier Solís (agt-3): 95% battery, inactivo (Hace 1 hora) -> Fuera de Línea
-  const javierVital = resolveExecutiveVitalTelemetry(norteAgents[2], null, true);
-  assert.equal(javierVital.batteryPercent, 95);
-  assert.equal(javierVital.isOnline, false);
-  assert.equal(javierVital.statusLabel, 'Fuera de Línea');
+  const exec3Vital = resolveExecutiveVitalTelemetry(norteAgents[2], null, true);
+  assert.equal(exec3Vital.batteryPercent, 95);
+  assert.equal(exec3Vital.isOnline, false);
+  assert.equal(exec3Vital.statusLabel, 'Fuera de Línea');
 
   // Hardware battery override (e.g. 15% charging)
   const lowBatteryOverride = resolveExecutiveVitalTelemetry(
@@ -240,12 +238,12 @@ test('LiveTrajectoryTracker applies 8-meter minimum step filter and detects unre
   assert.equal(bearing, 180);
 
   // Unregistered stop >5 min away from any registered visit
-  const unregStop = evaluateUnregisteredStopAtPoint(-2.171, -79.9, 14, CARLOS_VISITS);
+  const unregStop = evaluateUnregisteredStopAtPoint(-2.171, -79.9, 14, TEST_VISITS);
   assert.equal(unregStop.isUnregisteredStop, true);
   assert.equal(unregStop.stoppedMinutes, 14);
 
   // Stop at a registered completed visit (vis-1 at -2.1550, -79.9050) is NOT an unregistered stop
-  const visitStop = evaluateUnregisteredStopAtPoint(-2.155, -79.905, 40, CARLOS_VISITS);
+  const visitStop = evaluateUnregisteredStopAtPoint(-2.155, -79.905, 40, TEST_VISITS);
   assert.equal(visitStop.isUnregisteredStop, false);
 });
 
@@ -285,10 +283,10 @@ test('Street-and-curve router traces multi-step avenue geometry without straight
   assert.equal(extracted.length, 3);
 
   // Verify interactive checkpoints generation along the street trajectory
-  const carlosAgent = INITIAL_AGENTS_STATE['agt-1'];
-  const checkpoints = buildInteractiveTrajectoryCheckpoints(carlosAgent, streetSteps, []);
+  const testAgent = TEST_AGENTS_STATE['exec-test-1'];
+  const checkpoints = buildInteractiveTrajectoryCheckpoints(testAgent, streetSteps, []);
   assert.ok(checkpoints.length >= 4);
-  assert.equal(checkpoints[0].userName, 'Carlos Vera');
+  assert.equal(checkpoints[0].userName, 'Ejecutivo Prueba 1');
   assert.match(checkpoints[0].timestamp, /^\d{2}:\d{2}:\d{2}$/);
   assert.ok(checkpoints.some((c) => c.isUnregisteredStop && (c.stoppedMinutes || 0) > 5));
 

@@ -11,6 +11,10 @@ import {
   validateRouteActivityForm,
 } from './routeActivityEngine';
 import type { ClientVisit } from '../types';
+import {
+  TEST_CLIENT_PORTFOLIO,
+  TEST_RECEIVABLE_INVOICES,
+} from './commercialFixtures.test';
 
 const SAMPLE_VISIT: ClientVisit = {
   id: 'vis-test-1',
@@ -225,5 +229,147 @@ describe('routeActivityEngine — Multi-Actividad (Venta, Cobranza, Visita) y Re
     assert.deepEqual(getVisitActivitiesList(legacyVisit), ['COBRANZA']);
     assert.equal(formatVisitActivitiesLabel(legacyVisit), 'Cobranza');
     assert.equal(getVisitCombinedAmountUsd(legacyVisit), 12400);
+  });
+
+  it('expone las 5 actividades del rol ejecutivo (Venta/Pedido, Cotización/Proforma, Cobranza, Capacitación, Negociación) con selección múltiple', async () => {
+    const engine = await import('./routeActivityEngine');
+
+    assert.deepEqual(
+      engine.EXECUTIVE_VISIT_ACTIVITY_OPTIONS.map((o) => o.label),
+      ['Venta/Pedido', 'Cotización/Proforma', 'Cobranza', 'Capacitación', 'Negociación']
+    );
+
+    // Selección múltiple combinada respetando orden canónico
+    let selected = toggleRouteActivity(['VENTA'], 'NEGOCIACION');
+    selected = toggleRouteActivity(selected, 'COTIZACION_PROFORMA');
+    selected = toggleRouteActivity(selected, 'CAPACITACION');
+    assert.deepEqual(selected, [
+      'VENTA',
+      'COTIZACION_PROFORMA',
+      'CAPACITACION',
+      'NEGOCIACION',
+    ]);
+
+    assert.equal(
+      formatVisitActivitiesLabel({ actividades: selected }),
+      'Venta + Cotización/Proforma + Capacitación + Negociación'
+    );
+    assert.equal(
+      formatVisitPinLabel({ actividades: selected }),
+      'VENTA + COTIZACIÓN + CAPACITACIÓN + NEGOCIACIÓN'
+    );
+
+    // Venta/Cotización + Cobranza separan montos sin mezclarlos
+    const dual = engine.buildProductionVisitFinancialFields({
+      actividades: ['COTIZACION_PROFORMA', 'COBRANZA', 'NEGOCIACION'],
+      amountInput: '3200.50',
+      collectionAmountInput: '850.25',
+      docNumber: 'DOC-2026-88',
+      paymentMethod: 'TRANSFERENCIA',
+      notes: 'Cotización anual + abono pendiente',
+      phone: '0991234567',
+    });
+    assert.equal(dual.activityType, 'COTIZACION_PROFORMA');
+    assert.equal(dual.orderAmount, 3200.5);
+    assert.equal(dual.collectedAmount, 850.25);
+    assert.equal(dual.cobranza?.montoCobrado, 850.25);
+
+    // Solo Capacitación omite montos financieros y forma de pago
+    const trainingOnly = engine.buildProductionVisitFinancialFields({
+      actividades: ['CAPACITACION'],
+      amountInput: '2450.00',
+      docNumber: 'DOC-1',
+      paymentMethod: 'CREDITO',
+      notes: 'Capacitación técnica de soldadura',
+    });
+    assert.equal(trainingOnly.activityType, 'CAPACITACION');
+    assert.equal(trainingOnly.orderAmount, undefined);
+    assert.equal(trainingOnly.collectedAmount, undefined);
+    assert.equal(trainingOnly.paymentMethod, undefined);
+
+    // Rehidratación de visita previa con Capacitación + Negociación
+    const rehydrated = engine.extractExecutiveInitialActivities({
+      actividades: ['CAPACITACION', 'NEGOCIACION'],
+    });
+    assert.deepEqual(rehydrated, ['CAPACITACION', 'NEGOCIACION']);
+  });
+
+  it('filtra facturas pendientes para cobro en visita, calcula saldo actualizado y sincroniza cartera y cupo del cliente', async () => {
+    const engine = await import('./routeActivityEngine');
+    const commercial = await import('./commercialIntelligenceEngine');
+
+    const invoices = TEST_RECEIVABLE_INVOICES;
+    const clients = TEST_CLIENT_PORTFOLIO;
+
+    // 1. Filtra y prioriza facturas pendientes del cliente por RUC
+    const eligible = engine.findEligibleInvoicesForVisit(invoices, {
+      executiveId: 'exec-test-1',
+      clientRuc: '0992348192001',
+      clientName: 'Ferretería El Tornillo Cía. Ltda.',
+    });
+    assert.ok(eligible.matchingClientInvoices.length >= 2);
+    assert.equal(eligible.matchingClientInvoices[0].invoiceNumber, 'FAC-001-002-0090105');
+
+    const targetInvoice = eligible.matchingClientInvoices[0]; // Saldo inicial $10,450.00
+    assert.equal(targetInvoice.pendingBalanceUsd, 10450);
+
+    // 2. Vista previa de abono parcial ($4,450.00) -> saldo nuevo $6,000.00
+    const partialPreview = engine.computeInvoiceCollectionPreview(targetInvoice, '4450.00');
+    assert.equal(partialPreview.paidAmountUsd, 4450);
+    assert.equal(partialPreview.newBalanceUsd, 6000);
+    assert.equal(partialPreview.isFullSettlement, false);
+    assert.equal(partialPreview.exceedsBalance, false);
+    assert.equal(partialPreview.managementStatus, 'Pago Parcial / Abono');
+
+    // 3. Vista previa que supera el saldo -> exceedsBalance = true
+    const overPreview = engine.computeInvoiceCollectionPreview(targetInvoice, '12000');
+    assert.equal(overPreview.exceedsBalance, true);
+
+    // 4. Construcción de campos financieros de visita con factura seleccionada
+    const visitFields = engine.buildProductionVisitFinancialFields({
+      actividades: ['COBRANZA'],
+      amountInput: '4450.00',
+      docNumber: '',
+      paymentMethod: 'TRANSFERENCIA',
+      notes: 'Abono parcial cobrado en visita',
+      selectedInvoice: targetInvoice,
+    });
+    assert.equal(visitFields.cobranza?.invoiceId, targetInvoice.id);
+    assert.equal(visitFields.cobranza?.invoiceNumber, 'FAC-001-002-0090105');
+    assert.equal(visitFields.cobranza?.invoiceNewBalanceUsd, 6000);
+    assert.equal(visitFields.resolvedDocNumber, 'FAC-001-002-0090105');
+
+    // 5. Sincronización completa de factura + cartera comercial (cupo disponible del cliente)
+    const followUpParams = engine.buildInvoiceFollowUpFromVisitCollection({
+      invoice: targetInvoice,
+      paidAmountUsd: 4450,
+      paymentMethod: 'TRANSFERENCIA',
+      receiptNumber: 'COMP-VIS-551',
+      notes: 'Abono parcial cobrado en visita',
+    });
+    const { updatedInvoices, targetInvoice: updatedTarget } =
+      commercial.applyInvoiceFollowUpToCollection(invoices, {
+        ...followUpParams,
+        registeredBy: 'Carlos Vera',
+        registeredRole: 'VENDEDOR',
+      });
+
+    assert.ok(updatedTarget);
+    assert.equal(updatedTarget?.pendingBalanceUsd, 6000);
+    assert.equal(updatedTarget?.appliedCreditsUsd, 6850);
+    assert.equal(updatedTarget?.followUps[0].status, 'Pago Parcial / Abono');
+
+    const clientBefore = clients.find((c) => c.id === targetInvoice.clientId)!;
+    const updatedClients = commercial.applyCollectionPaymentToClientPortfolio(
+      clients,
+      updatedInvoices,
+      updatedTarget!,
+      4450
+    );
+    const clientAfter = updatedClients.find((c) => c.id === targetInvoice.clientId)!;
+    assert.equal(
+      clientAfter.saldoDisponibleUsd,
+      Math.min(clientBefore.cupoCreditoUsd, Number((clientBefore.saldoDisponibleUsd + 4450).toFixed(2)))
+    );
   });
 });

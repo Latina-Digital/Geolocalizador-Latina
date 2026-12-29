@@ -131,7 +131,12 @@ export function detectIsInIframe(): boolean {
 
 export function detectIsIOS(): boolean {
   if (typeof window === 'undefined') return false;
-  return /iPad|iPhone|iPod/.test(window.navigator.userAgent) && !(window as any).MSStream;
+  try {
+    const ua = window.navigator?.userAgent || '';
+    return /iPad|iPhone|iPod/.test(ua) && !(window as any).MSStream;
+  } catch {
+    return false;
+  }
 }
 
 // =========================================================================
@@ -157,17 +162,25 @@ export function initGlobalPwaInstallListener(): void {
   globalListenerInitialized = true;
   globalAppInstalled = detectIsStandaloneMode();
 
-  window.addEventListener('beforeinstallprompt', (event: Event) => {
-    event.preventDefault();
-    deferredGlobalPwaPrompt = event as BeforeInstallPromptEvent;
-    notifyListeners();
-  });
+  try {
+    window.addEventListener('beforeinstallprompt', (event: Event) => {
+      try {
+        event.preventDefault();
+        deferredGlobalPwaPrompt = event as BeforeInstallPromptEvent;
+        notifyListeners();
+      } catch {
+        // ignore unsupported browser prompt events
+      }
+    });
 
-  window.addEventListener('appinstalled', () => {
-    globalAppInstalled = true;
-    deferredGlobalPwaPrompt = null;
-    notifyListeners();
-  });
+    window.addEventListener('appinstalled', () => {
+      globalAppInstalled = true;
+      deferredGlobalPwaPrompt = null;
+      notifyListeners();
+    });
+  } catch {
+    // ignore in restricted environments
+  }
 }
 
 export function getDeferredPwaPrompt(): BeforeInstallPromptEvent | null {
@@ -177,15 +190,21 @@ export function getDeferredPwaPrompt(): BeforeInstallPromptEvent | null {
 export async function triggerNativePwaInstall(): Promise<'accepted' | 'dismissed' | 'unavailable'> {
   if (!deferredGlobalPwaPrompt) return 'unavailable';
   const promptEvent = deferredGlobalPwaPrompt;
-  await promptEvent.prompt();
-  const choice = await promptEvent.userChoice;
-  if (choice.outcome === 'accepted') {
-    globalAppInstalled = true;
+  try {
+    await promptEvent.prompt();
+    const choice = await promptEvent.userChoice;
+    if (choice?.outcome === 'accepted') {
+      globalAppInstalled = true;
+      deferredGlobalPwaPrompt = null;
+      notifyListeners();
+      return 'accepted';
+    }
+    return 'dismissed';
+  } catch {
     deferredGlobalPwaPrompt = null;
     notifyListeners();
-    return 'accepted';
+    return 'unavailable';
   }
-  return 'dismissed';
 }
 
 export function usePWAInstall() {

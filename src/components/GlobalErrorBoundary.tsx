@@ -9,6 +9,7 @@
 
 import React from 'react';
 import { AlertTriangle, RefreshCw, Trash2 } from 'lucide-react';
+import { recordRuntimeError } from '../services/runtimeErrorLogService';
 
 interface GlobalErrorBoundaryProps {
   children: React.ReactNode;
@@ -59,13 +60,48 @@ export class GlobalErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
     const stack = errorInfo?.componentStack || '';
+    const errMsg = error?.message || String(error || '');
+    const affected = extractAffectedComponentName(stack);
+    const scopeLabel = this.props.scopeName || affected || 'GEO LATINA';
+
+    try {
+      recordRuntimeError({
+        source: 'error_boundary',
+        scope: scopeLabel,
+        message: errMsg || 'Error de renderizado en módulo',
+        detail: [error?.stack, stack].filter(Boolean).join('\n'),
+      });
+    } catch {
+      // never fail while logging an error
+    }
+
+    const isDynamicChunkError =
+      /Failed to fetch dynamically imported module|Importing a module script failed|ChunkLoadError|Outdated Optimize Dep/i.test(
+        errMsg
+      );
+
+    if (isDynamicChunkError && typeof window !== 'undefined' && !this.props.compact) {
+      try {
+        const key = 'geolatina_eb_chunk_reload_ts';
+        const lastTs = Number(window.sessionStorage?.getItem(key) || '0');
+        const now = Date.now();
+        if (!Number.isFinite(lastTs) || now - lastTs > 15000) {
+          window.sessionStorage?.setItem(key, String(now));
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Ignore sessionStorage restrictions in embedded iframe
+      }
+    }
+
     this.setState({
       hasError: true,
       error: error instanceof Error ? error : new Error(String(error)),
       componentStack: stack,
     });
     try {
-      console.error('[GEO LATINA ErrorBoundary]', error, stack);
+      console.error('[GEO LATINA ErrorBoundary]', scopeLabel, error, stack);
     } catch {
       // ignore console issues
     }
@@ -80,16 +116,41 @@ export class GlobalErrorBoundary extends React.Component<
 
   handleResetCacheAndReload = (): void => {
     try {
-      if (typeof window !== 'undefined' && window.localStorage) {
+      if (typeof window !== 'undefined') {
         const keysToReset = [
           'geo_latina_agents',
           'geo_latina_alerts',
           'geo_latina_geofences',
           'geo_latina_user',
           'geolatina_gps_fraud_alerts',
+          'geolatina_audit_logs',
           'geolatina_audit_logs_v1',
+          'geolatina_erp_portfolio_v2',
+          'geolatina_erp_collections_v1',
+          'geolatina_erp_commitments_v1',
+          'geolatina_ui_config',
+          'geolatina_role_permissions_v1',
+          'geolatina_managed_users_v1',
+          'geolatina_production_zero_boot_v1',
         ];
-        keysToReset.forEach((k) => window.localStorage.removeItem(k));
+        try {
+          const ls = window.localStorage;
+          keysToReset.forEach((k) => {
+            try {
+              ls.removeItem(k);
+            } catch {
+              // ignore per-key errors
+            }
+          });
+        } catch {
+          // ignore iframe SecurityError
+        }
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker
+            .getRegistrations()
+            .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+            .catch(() => {});
+        }
       }
     } catch {
       // ignore storage errors
@@ -114,7 +175,7 @@ export class GlobalErrorBoundary extends React.Component<
         <div
           role="alert"
           data-testid="compact-error-boundary"
-          className="w-full h-full min-h-[320px] rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-slate-900 p-6 flex flex-col items-center justify-center text-center gap-3"
+          className="w-full h-full min-h-[240px] rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-slate-900 p-6 flex flex-col items-center justify-center text-center gap-3"
         >
           <div className="w-11 h-11 rounded-xl bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 flex items-center justify-center text-amber-700 dark:text-amber-400">
             <AlertTriangle className="w-5 h-5" />
@@ -123,7 +184,7 @@ export class GlobalErrorBoundary extends React.Component<
             <h3 className="text-sm font-bold text-slate-900 dark:text-white">
               Incidencia controlada en {scopeLabel}
             </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
+            <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
               {errorMessage}
             </p>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
@@ -132,11 +193,12 @@ export class GlobalErrorBoundary extends React.Component<
           </div>
           <button
             type="button"
+            data-testid="error-boundary-retry-btn"
             onClick={this.handleReloadView}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Recargar vista</span>
+            <span>Reintentar</span>
           </button>
         </div>
       );

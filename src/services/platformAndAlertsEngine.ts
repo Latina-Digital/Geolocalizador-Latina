@@ -381,8 +381,8 @@ export function buildUnifiedCriticalAlerts(
   // 1. Alertas Anti-Fraude GPS (si el perfil tiene permiso)
   if (canSeeFraudAlerts) {
     for (const f of safeFraudAlerts) {
-      const execId = f.executiveId || 'agt-1';
-      if (restrictByScope && !agentLookup.has(execId)) {
+      const execId = f.executiveId || '';
+      if (restrictByScope && (!execId || !agentLookup.has(execId))) {
         continue;
       }
       const matchedAgent = agentLookup.get(execId);
@@ -415,8 +415,8 @@ export function buildUnifiedCriticalAlerts(
 
   // 2. Alertas Operativas en Ruta
   for (const op of safeOperationalAlerts) {
-    const agId = op.agentId || 'agt-1';
-    if (restrictByScope && !agentLookup.has(agId)) {
+    const agId = op.agentId || '';
+    if (restrictByScope && (!agId || !agentLookup.has(agId))) {
       continue;
     }
     const matchedAgent = agentLookup.get(agId);

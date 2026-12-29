@@ -33,7 +33,15 @@ import {
   LatLngPoint,
 } from '../types';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
+import { isValidGeoCoordinate, sanitizeCoordinate } from '../utils/geoCoordinateGuard';
 import { canUserAccessTicConfig } from '../services/latinaApiEngine';
+import {
+  ActiveUserLocationRecord,
+  formatSecondsSinceReport,
+  normalizeFleetUserKey,
+  resolveUnifiedFleetTelemetry,
+} from '../services/liveLocationService';
+import { sharedGeolocationHub } from '../services/sharedGeolocationHub';
 import {
   DetailedStreetStepPoint,
   buildChronologicalRouteWaypoints,
@@ -75,6 +83,11 @@ import {
 } from '../services/liveTrajectoryTracker';
 import { VisitDetailAndStreetViewModal } from './VisitDetailAndStreetViewModal';
 import { MapLiveTelemetrySnapshot } from './LiveVitalControlHudPanel';
+import { BatteryStatusBadge, DeviceTypeBadge, NetworkStatusBadge } from './DeviceBatteryBadge';
+import {
+  enrichTrajectoryNodes,
+  shouldPreferRealGpsPath,
+} from '../services/trajectoryEnrichmentEngine';
 import {
   SmartAutoCenterPlan,
   collectActiveExecutiveRoutePoints,
@@ -92,7 +105,56 @@ import {
   Settings,
   ShieldAlert,
   Loader2,
+  Calendar,
+  CloudOff,
+  RefreshCw,
+  Users,
+  Route,
+  Clock,
+  Radio,
 } from 'lucide-react';
+import {
+  PersistedVisitRecord,
+  calculateRouteDistanceKmFromPoints,
+} from '../services/visitPersistenceService';
+import {
+  formatEcuadorLocalIso,
+  formatShortDeviceKind,
+  getEcuadorTodayDateString,
+  parseTimestampAsEcuadorMs,
+} from '../utils/ecuadorTime';
+
+const FLEET_TRAJECTORY_PALETTE = [
+  '#F59E0B',
+  '#10B981',
+  '#38BDF8',
+  '#A855F7',
+  '#F43F5E',
+  '#14B8A6',
+  '#FB923C',
+  '#6366F1',
+] as const;
+
+interface FleetTrajectoryOverlayItem {
+  userKey: string;
+  agentId: string;
+  name: string;
+  color: string;
+  points: LatLngPoint[];
+  pointsCount: number;
+  visitsCount: number;
+  totalKm: number;
+  isLive: boolean;
+  isPulsingLive: boolean;
+  lastNetworkType?: string | null;
+  lastNetworkDetail?: string | null;
+  lastBattery?: number | null;
+  lastIsCharging?: boolean | null;
+  lastDeviceType?: string | null;
+  lastDeviceModel?: string | null;
+  lastReportAgeLabel?: string;
+  lastSpeedKmh?: number;
+}
 
 export type GoogleMapTypeId = 'roadmap' | 'satellite' | 'hybrid' | 'terrain';
 
@@ -114,6 +176,8 @@ interface MapTrackerProps {
   externalIsPlayingRoute?: boolean;
   onExternalPlayingRouteChange?: (playing: boolean) => void;
   onTelemetrySnapshotChange?: (snapshot: MapLiveTelemetrySnapshot) => void;
+  isViewAllMode?: boolean;
+  onResetViewAll?: () => void;
 }
 
 /**
@@ -126,6 +190,8 @@ interface MapTrackerProps {
  */
 const GoogleMapsCanvasEffects: React.FC<{
   selectedAgent: AgentRealTimeState;
+  isViewAllMode: boolean;
+  allFleetTrajectories: FleetTrajectoryOverlayItem[];
   liveTrajectoryNodes: LiveTrajectoryNode[];
   activeLivePosition: LatLngPoint;
   isAutoFollowEnabled: boolean;
@@ -149,8 +215,11 @@ const GoogleMapsCanvasEffects: React.FC<{
     diagnosticError: GoogleMapsRoutingDiagnosticError | null;
   }) => void;
   onTrajectoryHoverOrClick: (point: LatLngPoint) => void;
+  onSelectFleetTrajectory?: (traj: FleetTrajectoryOverlayItem, position: LatLngPoint) => void;
 }> = ({
   selectedAgent,
+  isViewAllMode,
+  allFleetTrajectories,
   liveTrajectoryNodes,
   activeLivePosition,
   isAutoFollowEnabled,
@@ -167,6 +236,7 @@ const GoogleMapsCanvasEffects: React.FC<{
   onUserManualMapInteraction,
   onRoadStatsComputed,
   onTrajectoryHoverOrClick,
+  onSelectFleetTrajectory,
 }) => {
   const map = useMap();
   const routesLib = useMapsLibrary('routes');
@@ -174,6 +244,7 @@ const GoogleMapsCanvasEffects: React.FC<{
 
   const trafficLayerRef = useRef<google.maps.TrafficLayer | null>(null);
   const roadPolylinesRef = useRef<google.maps.Polyline[]>([]);
+  const allFleetPolylinesRef = useRef<google.maps.Polyline[]>([]);
   const anomalyPolylinesRef = useRef<google.maps.Polyline[]>([]);
   const geofenceShapesRef = useRef<Array<google.maps.Polygon | google.maps.Circle>>([]);
   const drawingShapesRef = useRef<Array<google.maps.Polyline | google.maps.Polygon>>([]);
@@ -209,17 +280,17 @@ const GoogleMapsCanvasEffects: React.FC<{
 
   // 2. Modo "Seguir en Mapa (Auto-Follow)" o Seguimiento durante Reproducción del Recorrido
   useEffect(() => {
-    if (!map) return;
-    if (playbackPosition) {
+    if (!map || isViewAllMode) return;
+    if (playbackPosition && isValidGeoCoordinate(playbackPosition)) {
       lastProgrammaticMoveAtRef.current = Date.now();
       map.panTo(playbackPosition);
       return;
     }
-    if (isAutoFollowEnabled) {
+    if (isAutoFollowEnabled && isValidGeoCoordinate(activeLivePosition)) {
       lastProgrammaticMoveAtRef.current = Date.now();
       map.panTo(activeLivePosition);
     }
-  }, [map, isAutoFollowEnabled, activeLivePosition, playbackPosition]);
+  }, [map, isViewAllMode, isAutoFollowEnabled, activeLivePosition, playbackPosition]);
 
   // 3. Motor de Auto-Centrado Inteligente: aplica LatLngBounds con padding responsivo y control de zoom máximo
   const fitEntireRouteBounds = useCallback(() => {
@@ -229,10 +300,10 @@ const GoogleMapsCanvasEffects: React.FC<{
     lastProgrammaticMoveAtRef.current = Date.now();
 
     if (smartRoutePlan.mode === 'FIT_BOUNDS' && smartRoutePlan.bounds) {
-      const bounds = new google.maps.LatLngBounds(
-        { lat: smartRoutePlan.bounds.south, lng: smartRoutePlan.bounds.west },
-        { lat: smartRoutePlan.bounds.north, lng: smartRoutePlan.bounds.east }
-      );
+      const sw = { lat: smartRoutePlan.bounds.south, lng: smartRoutePlan.bounds.west };
+      const ne = { lat: smartRoutePlan.bounds.north, lng: smartRoutePlan.bounds.east };
+      if (!isValidGeoCoordinate(sw) || !isValidGeoCoordinate(ne)) return;
+      const bounds = new google.maps.LatLngBounds(sw, ne);
       map.fitBounds(bounds, smartRoutePlan.padding);
 
       if (google.maps.event?.addListenerOnce) {
@@ -247,7 +318,7 @@ const GoogleMapsCanvasEffects: React.FC<{
       return;
     }
 
-    if (smartRoutePlan.mode === 'CENTER_POINT' && smartRoutePlan.center) {
+    if (smartRoutePlan.mode === 'CENTER_POINT' && isValidGeoCoordinate(smartRoutePlan.center)) {
       map.panTo(smartRoutePlan.center);
       map.setZoom(smartRoutePlan.targetZoom ?? 16);
     }
@@ -326,9 +397,11 @@ const GoogleMapsCanvasEffects: React.FC<{
       }
     }
 
+    let orientationTimer: ReturnType<typeof setTimeout> | null = null;
     const handleWindowResize = () => triggerResize(false);
     const handleOrientationChange = () => {
-      setTimeout(() => triggerResize(true), 140);
+      if (orientationTimer) clearTimeout(orientationTimer);
+      orientationTimer = setTimeout(() => triggerResize(true), 140);
     };
 
     window.addEventListener('resize', handleWindowResize);
@@ -336,6 +409,7 @@ const GoogleMapsCanvasEffects: React.FC<{
 
     return () => {
       clearTimeout(timer);
+      if (orientationTimer) clearTimeout(orientationTimer);
       if (observer) observer.disconnect();
       window.removeEventListener('resize', handleWindowResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
@@ -380,7 +454,7 @@ const GoogleMapsCanvasEffects: React.FC<{
     clearRoadPolylines();
     clearAnomalyPolylines();
 
-    if (stableStopWaypoints.length < 2) {
+    if (isViewAllMode || stableStopWaypoints.length < 2) {
       onRoadStatsComputed({
         roadDistanceKm: 0,
         roadDurationMinutes: 0,
@@ -482,13 +556,6 @@ const GoogleMapsCanvasEffects: React.FC<{
     };
 
     const computeStreetLevelRoute = async () => {
-      const routeResult = await computeStreetNetworkRouteWithDirectionsService(
-        stableStopWaypoints,
-        routesLib
-      );
-
-      if (cancelled) return;
-
       // Analizar también rastro GPS en campo si existe (Roads API snapToRoads + detección >140 km/h)
       let anomalousSegments: AnomalousGpsSegment[] = [];
       let liveSnappedDistanceMeters = 0;
@@ -546,9 +613,85 @@ const GoogleMapsCanvasEffects: React.FC<{
 
       if (cancelled) return;
 
-      // PROHIBIDO FALLBACK SILENCIOSO A LÍNEA RECTA:
-      // Si la API falló, NO dibujar ninguna línea recta entre coordenadas y reportar el diagnóstico exacto.
+      // PRIORIDAD ABSOLUTA AL RECORRIDO GPS REAL:
+      // Cuando existen >= 2 puntos GPS reales del usuario (BD o tracker en vivo), renderizar SIEMPRE
+      // la polilínea direccional con el camino realmente recorrido (NUNCA reemplazar por ruta teórica entre 2 visitas).
+      const hasRealHistoryGps = shouldPreferRealGpsPath(selectedAgent.routeHistory);
+      const hasRealLiveNodes = shouldPreferRealGpsPath(liveTrajectoryNodes);
+
+      if (hasRealHistoryGps || hasRealLiveNodes) {
+        const realPointsSource = hasRealHistoryGps
+          ? selectedAgent.routeHistory.filter((p) => isValidGeoCoordinate(p))
+          : liveTrajectoryNodes.filter((p) => isValidGeoCoordinate(p));
+        const realGpsPath: LatLngPoint[] = realPointsSource.map((p) => ({
+          lat: p.lat,
+          lng: p.lng,
+        }));
+
+        renderDirectionalStreetPolyline(realGpsPath);
+        const dbKm = calculateRouteDistanceKmFromPoints(realGpsPath);
+        const visitStaySum = selectedAgent.visits.reduce(
+          (acc, v) => acc + (v.durationMinutes || (v.status === 'completada' ? 15 : 0)),
+          0
+        );
+        onRoadStatsComputed({
+          roadDistanceKm: dbKm,
+          roadDurationMinutes: visitStaySum,
+          detailedSteps: realPointsSource.map((pt: any, i: number) => ({
+            lat: pt.lat,
+            lng: pt.lng,
+            streetName:
+              pt.streetName ||
+              pt.address ||
+              resolveExactStreetAddress(pt.lat, pt.lng) ||
+              `Punto GPS #${i + 1}`,
+            distanceMeters: 0,
+            durationSeconds: 0,
+          })),
+          anomalousSegments,
+          routeSource: 'CACHE',
+          diagnosticError: null,
+        });
+        return;
+      }
+
+      // Solo cuando NO hay >= 2 puntos GPS reales, intentar trazar ruta sugerida entre visitas con Routes API
+      const routeResult = await computeStreetNetworkRouteWithDirectionsService(
+        stableStopWaypoints,
+        routesLib
+      );
+
+      if (cancelled) return;
+
       if (routeResult.status !== 'OK' || routeResult.path.length < 2) {
+        const fallbackWaypoints = stableStopWaypoints
+          .filter((p) => isValidGeoCoordinate(p))
+          .map((p) => ({ lat: p.lat, lng: p.lng }));
+
+        if (fallbackWaypoints.length >= 2) {
+          renderDirectionalStreetPolyline(fallbackWaypoints);
+          const fallbackKm = calculateRouteDistanceKmFromPoints(fallbackWaypoints);
+          const visitStaySum = selectedAgent.visits.reduce(
+            (acc, v) => acc + (v.durationMinutes || (v.status === 'completada' ? 15 : 0)),
+            0
+          );
+          onRoadStatsComputed({
+            roadDistanceKm: fallbackKm,
+            roadDurationMinutes: visitStaySum,
+            detailedSteps: fallbackWaypoints.map((pt, i) => ({
+              lat: pt.lat,
+              lng: pt.lng,
+              streetName: `Punto #${i + 1}`,
+              distanceMeters: 0,
+              durationSeconds: 0,
+            })),
+            anomalousSegments,
+            routeSource: 'CACHE',
+            diagnosticError: null,
+          });
+          return;
+        }
+
         onRoadStatsComputed({
           roadDistanceKm: 0,
           roadDurationMinutes: 0,
@@ -598,7 +741,67 @@ const GoogleMapsCanvasEffects: React.FC<{
       clearRoadPolylines();
       clearAnomalyPolylines();
     };
-  }, [map, routesLib, geometryLib, stableWaypointsSignature, selectedAgent.user.id]);
+  }, [map, routesLib, geometryLib, stableWaypointsSignature, selectedAgent.user.id, isViewAllMode]);
+
+  // 5.B Capa multi-usuario "Ver todas las trayectorias hoy" (Super Admin) — un color distinto por usuario
+  useEffect(() => {
+    allFleetPolylinesRef.current.forEach((p) => p.setMap(null));
+    allFleetPolylinesRef.current = [];
+
+    if (!map || typeof google === 'undefined' || !google.maps?.Polyline) return;
+    if (!Array.isArray(allFleetTrajectories) || allFleetTrajectories.length === 0) return;
+
+    allFleetTrajectories.forEach((traj) => {
+      if (!Array.isArray(traj.points) || traj.points.length < 2) return;
+      const line = new google.maps.Polyline({
+        path: traj.points,
+        geodesic: true,
+        strokeColor: traj.color,
+        strokeOpacity: 0.9,
+        strokeWeight: 4,
+        zIndex: 14,
+        icons:
+          typeof google.maps.SymbolPath !== 'undefined'
+            ? [
+                {
+                  icon: {
+                    path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                    scale: 2.6,
+                    strokeColor: '#FFFFFF',
+                    strokeWeight: 1,
+                    fillColor: traj.color,
+                    fillOpacity: 1,
+                  },
+                  offset: '18px',
+                  repeat: '75px',
+                },
+              ]
+            : undefined,
+        map,
+      });
+        line.addListener('click', (ev: any) => {
+          const midPt = traj.points[Math.floor(traj.points.length / 2)] || traj.points[0];
+          const clickPos: LatLngPoint =
+            ev?.latLng && typeof ev.latLng.lat === 'function'
+              ? { lat: ev.latLng.lat(), lng: ev.latLng.lng() }
+              : midPt;
+          if (onSelectFleetTrajectory && isValidGeoCoordinate(clickPos)) {
+            onSelectFleetTrajectory(traj, clickPos);
+          }
+        });
+      allFleetPolylinesRef.current.push(line);
+    });
+
+    return () => {
+      allFleetPolylinesRef.current.forEach((p) => {
+        if (typeof google !== 'undefined' && google.maps?.event?.clearInstanceListeners) {
+          google.maps.event.clearInstanceListeners(p);
+        }
+        p.setMap(null);
+      });
+      allFleetPolylinesRef.current = [];
+    };
+  }, [map, allFleetTrajectories, onSelectFleetTrajectory]);
 
   // 6. Renderizar Geocercas Corporativas (Polígonos y Círculos en Google Maps)
   useEffect(() => {
@@ -717,14 +920,152 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
   externalIsPlayingRoute,
   onExternalPlayingRouteChange,
   onTelemetrySnapshotChange,
+  isViewAllMode = false,
+  onResetViewAll,
 }) => {
   const {
     user: latinaSession,
+    realUser,
+    isSuperAdmin,
+    isSuperAdminXbriones,
     gpsFraudAlerts,
+    liveFleetByUser,
+    dbRouteHistoryByUser,
+    deviceTelemetrySnapshot,
     apiFetch,
     openSysConfigModal,
+    selectedRouteDate,
+    setSelectedRouteDate,
+    isHistoricalMapMode,
+    canUseHistoricalMapMode,
+    isLoadingHistoricalMode,
+    returnToLiveTodayMode,
+    persistedVisits,
+    isLoadingRouteHistory,
+    fetchAllActiveUsersRouteHistories,
+    offlineQueueCounts,
+    isFlushingOfflineQueue,
+    flushOfflineQueueNow,
   } = useGeoLatinaSystem();
   const isTicAuthorized = canUserAccessTicConfig(latinaSession);
+  const canViewAllFleetTrajectories = isSuperAdmin || isSuperAdminXbriones;
+  const [showAllFleetTrajectories, setShowAllFleetTrajectories] = useState<boolean>(false);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const todayIsoDate = useMemo(() => getEcuadorTodayDateString(), []);
+  const datePickerInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedRouteDateDmy = useMemo(() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(selectedRouteDate || '').slice(0, 10));
+    return m ? `${m[3]}/${m[2]}/${m[1]}` : selectedRouteDate;
+  }, [selectedRouteDate]);
+
+  const handleOpenHistoricalDayPicker = useCallback(() => {
+    const el = datePickerInputRef.current;
+    if (el) {
+      el.focus();
+      if (typeof (el as HTMLInputElement & { showPicker?: () => void }).showPicker === 'function') {
+        try {
+          (el as HTMLInputElement & { showPicker: () => void }).showPicker();
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+    }
+    // Si estamos en hoy, cambiar a ayer en Ecuador para activar inmediatamente la vista histórica
+    if (!isHistoricalMapMode) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIsoDate);
+      if (m) {
+        const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+        d.setUTCDate(d.getUTCDate() - 1);
+        const yYmd = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+          d.getUTCDate()
+        ).padStart(2, '0')}`;
+        setSelectedRouteDate(yYmd);
+      }
+    }
+  }, [isHistoricalMapMode, todayIsoDate, setSelectedRouteDate]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTickMs(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Refrescar todas las trayectorias activas cada 10s cuando Super Admin activa "Ver todas las trayectorias hoy"
+  useEffect(() => {
+    if (!showAllFleetTrajectories || !canViewAllFleetTrajectories) return;
+    let active = true;
+    void fetchAllActiveUsersRouteHistories(selectedRouteDate);
+    if (selectedRouteDate !== todayIsoDate) {
+      return () => {
+        active = false;
+      };
+    }
+    const intervalId = window.setInterval(() => {
+      if (active) {
+        void fetchAllActiveUsersRouteHistories(selectedRouteDate);
+      }
+    }, 10_000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [
+    showAllFleetTrajectories,
+    canViewAllFleetTrajectories,
+    selectedRouteDate,
+    todayIsoDate,
+    fetchAllActiveUsersRouteHistories,
+  ]);
+
+  const selectedUserKey = useMemo(
+    () =>
+      normalizeFleetUserKey(
+        selectedAgent.user.id ||
+          (selectedAgent.user.email || '').split('@')[0] ||
+          selectedAgent.user.name
+      ),
+    [selectedAgent.user.id, selectedAgent.user.email, selectedAgent.user.name]
+  );
+
+  const loggedInUserKey = useMemo(
+    () => normalizeFleetUserKey(realUser?.usuario || latinaSession?.usuario || ''),
+    [realUser?.usuario, latinaSession?.usuario]
+  );
+
+  const isViewingSelf = Boolean(loggedInUserKey && selectedUserKey === loggedInUserKey);
+  const selectedLiveRecord: ActiveUserLocationRecord | null =
+    liveFleetByUser[selectedUserKey] || null;
+  const selectedUnified = useMemo(
+    () => resolveUnifiedFleetTelemetry(selectedLiveRecord, nowTickMs),
+    [selectedLiveRecord, nowTickMs]
+  );
+
+  const effectiveRouteHistory = useMemo<AgentRealTimeState['routeHistory']>(() => {
+    const dbPts = dbRouteHistoryByUser[selectedUserKey] || [];
+    if (dbPts.length > 0) {
+      return dbPts
+        .filter((p) => isValidGeoCoordinate(p))
+        .map((p) => ({
+          lat: p.lat,
+          lng: p.lng,
+          timestamp: p.timestamp,
+          speed: typeof p.velocidad === 'number' && Number.isFinite(p.velocidad) ? Math.max(0, Math.round(p.velocidad)) : 0,
+          status: (Number(p.velocidad) || 0) >= 3 ? ('driving' as const) : ('stopped' as const),
+          accuracy: typeof p.precision === 'number' && Number.isFinite(p.precision) ? p.precision : undefined,
+        }));
+    }
+    return (Array.isArray(selectedAgent.routeHistory) ? selectedAgent.routeHistory : []).filter(
+      (p) => isValidGeoCoordinate(p)
+    );
+  }, [dbRouteHistoryByUser, selectedUserKey, selectedAgent.routeHistory]);
+
+  const effectiveSelectedAgent = useMemo<AgentRealTimeState>(
+    () => ({
+      ...selectedAgent,
+      routeHistory: effectiveRouteHistory,
+    }),
+    [selectedAgent, effectiveRouteHistory]
+  );
 
   // Estados de Cartografía y Pantalla Completa
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -770,74 +1111,84 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
   );
   const [playbackStepIndex, setPlaybackStepIndex] = useState<number>(0);
 
-  // Reconocimiento en vivo de Batería (Web Battery Status API) y Estado En Línea (navigator.onLine)
+  // Reconocimiento en vivo de Batería (centralizado en GeoLatinaSystemContext) y Conectividad (`navigator.onLine`)
   const [browserIsOnline, setBrowserIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean'
       ? navigator.onLine
       : true
   );
-  const [hardwareBattery, setHardwareBattery] = useState<{
+  const hardwareBattery = useMemo<{
     levelPercent: number;
     isCharging: boolean;
-  } | null>(null);
+  } | null>(() => {
+    if (
+      typeof deviceTelemetrySnapshot?.bateria === 'number' &&
+      Number.isFinite(deviceTelemetrySnapshot.bateria)
+    ) {
+      return {
+        levelPercent: Math.max(0, Math.min(100, Math.round(deviceTelemetrySnapshot.bateria))),
+        isCharging: Boolean(deviceTelemetrySnapshot.cargando),
+      };
+    }
+    return null;
+  }, [deviceTelemetrySnapshot?.bateria, deviceTelemetrySnapshot?.cargando]);
   const [wakeLockActive, setWakeLockActive] = useState<boolean>(false);
 
-  // Nodos del Trayecto en Vivo (`LiveTrajectoryTracker` -> `geolatina_live_trajectory`)
+  // Nodos del Trayecto en Vivo locales (solo aplicables cuando el usuario inspecciona SU propia sesión del día actual)
   const [liveTrajectoryNodes, setLiveTrajectoryNodes] = useState<LiveTrajectoryNode[]>(() =>
-    loadLiveTrajectoryFromStorage(selectedAgent.user.id)
+    isViewingSelf && selectedRouteDate === todayIsoDate
+      ? loadLiveTrajectoryFromStorage(selectedUserKey)
+      : []
   );
   const [livePositionOverride, setLivePositionOverride] = useState<LatLngPoint | null>(null);
-  const [liveSpeedKmh, setLiveSpeedKmh] = useState<number>(selectedAgent.speed || 38);
-  const [liveHeadingDeg, setLiveHeadingDeg] = useState<number>(90);
+  const [liveSpeedKmh, setLiveSpeedKmh] = useState<number>(selectedUnified.speedKmh);
+  const [liveHeadingDeg, setLiveHeadingDeg] = useState<number>(0);
+  const [infoWindowAgentId, setInfoWindowAgentId] = useState<string | null>(null);
+  const [selectedFleetTrajectoryInfo, setSelectedFleetTrajectoryInfo] = useState<{
+    traj: FleetTrajectoryOverlayItem;
+    position: LatLngPoint;
+  } | null>(null);
 
-  // Recargar historial persistido cuando cambia el ejecutivo seleccionado
+  // Recargar estado del trayecto estrictamente al cambiar de usuario o fecha
   useEffect(() => {
-    const stored = loadLiveTrajectoryFromStorage(selectedAgent.user.id);
+    const stored =
+      isViewingSelf && selectedRouteDate === todayIsoDate
+        ? loadLiveTrajectoryFromStorage(selectedUserKey)
+        : [];
     setLiveTrajectoryNodes(stored);
     setLivePositionOverride(null);
-    setLiveSpeedKmh(selectedAgent.speed || 36);
+    setLiveSpeedKmh(selectedUnified.speedKmh);
     setIsPlayingRoute(false);
     setPlaybackStepIndex(0);
-  }, [selectedAgent.user.id, selectedAgent.speed]);
+    setSelectedTrajectoryNode(null);
+    setGeocodedNodeState(null);
+    setSelectedFleetTrajectoryInfo(null);
+  }, [selectedUserKey, selectedRouteDate, isViewingSelf, todayIsoDate]);
 
-  // 1.A Gestión de Batería Real (`navigator.getBattery()`) y Conectividad (`navigator.onLine`)
+  // Mantener velocidad en vivo sincronizada con la fuente única (`liveFleetByUser`)
+  useEffect(() => {
+    if (!isViewingSelf || !livePositionOverride) {
+      setLiveSpeedKmh(selectedUnified.speedKmh);
+    }
+  }, [selectedUnified.speedKmh, isViewingSelf, livePositionOverride]);
+
+  // 1.A Conectividad (`navigator.onLine`)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const handleOnline = () => setBrowserIsOnline(true);
-    const handleOffline = () => setBrowserIsOnline(false);
+    let mounted = true;
+    const handleOnline = () => {
+      if (mounted) setBrowserIsOnline(true);
+    };
+    const handleOffline = () => {
+      if (mounted) setBrowserIsOnline(false);
+    };
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    let batteryManager: any = null;
-    const updateBatteryInfo = () => {
-      if (!batteryManager) return;
-      if (typeof batteryManager.level === 'number') {
-        setHardwareBattery({
-          levelPercent: Math.round(batteryManager.level * 100),
-          isCharging: Boolean(batteryManager.charging),
-        });
-      }
-    };
-
-    if (typeof navigator !== 'undefined' && typeof (navigator as any).getBattery === 'function') {
-      (navigator as any)
-        .getBattery()
-        .then((bm: any) => {
-          batteryManager = bm;
-          updateBatteryInfo();
-          bm.addEventListener?.('levelchange', updateBatteryInfo);
-          bm.addEventListener?.('chargingchange', updateBatteryInfo);
-        })
-        .catch(() => {});
-    }
-
     return () => {
+      mounted = false;
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
-      if (batteryManager) {
-        batteryManager.removeEventListener?.('levelchange', updateBatteryInfo);
-        batteryManager.removeEventListener?.('chargingchange', updateBatteryInfo);
-      }
     };
   }, []);
 
@@ -949,7 +1300,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
           ? calculateBearingDegrees(prevNode.lat, prevNode.lng, params.lat, params.lng)
           : 90;
 
-      const batteryPct = hardwareBattery?.levelPercent ?? selectedAgent.battery ?? 85;
+      const batteryPct = hardwareBattery?.levelPercent ?? selectedUnified.battery;
       const streetName = resolveExactStreetAddress(params.lat, params.lng);
       const stopEval = evaluateUnregisteredStopAtPoint(
         params.lat,
@@ -959,17 +1310,17 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
       );
 
       const newNode: LiveTrajectoryNode = {
-        id: `live-${selectedAgent.user.id}-${nowMs}`,
-        userId: selectedAgent.user.id,
+        id: `live-${selectedUserKey}-${nowMs}`,
+        userId: selectedUserKey,
         userName: latinaSession?.nombreCompleto || selectedAgent.user.name,
         lat: Number(params.lat.toFixed(6)),
         lng: Number(params.lng.toFixed(6)),
         timestamp: formatExactTimeHHMMSS(nowMs),
-        isoTimestamp: new Date(nowMs).toISOString(),
+        isoTimestamp: formatEcuadorLocalIso(nowMs),
         epochMs: nowMs,
-        speedKmh: computedSpeedKmh > 0 ? computedSpeedKmh : selectedAgent.speed || 38,
+        speedKmh: computedSpeedKmh,
         heading: computedHeading,
-        accuracy: Number((params.accuracy || 4.2).toFixed(1)),
+        accuracy: Number((params.accuracy || 0).toFixed(1)),
         battery: batteryPct,
         streetName,
         stoppedMinutes: stopEval.stoppedMinutes,
@@ -983,7 +1334,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
 
       setLiveTrajectoryNodes((prev) => {
         const updated = [...prev, newNode];
-        saveLiveTrajectoryToStorage(selectedAgent.user.id, updated);
+        saveLiveTrajectoryToStorage(selectedUserKey, updated);
         return updated;
       });
 
@@ -994,149 +1345,404 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
       }).catch(() => {});
     },
     [
-      selectedAgent.user.id,
+      selectedUserKey,
       selectedAgent.user.name,
-      selectedAgent.battery,
-      selectedAgent.speed,
       selectedAgent.visits,
+      selectedUnified.battery,
       latinaSession?.nombreCompleto,
       hardwareBattery?.levelPercent,
       apiFetch,
     ]
   );
 
-  // Activar `navigator.geolocation.watchPosition` validando estrictamente límites geográficos de Ecuador
+  // Suscribirse al Hub único de geolocalización SOLO cuando el usuario observa su propia sesión del día actual
+  // (evita contaminar el rastro de otros ejecutivos con las coordenadas locales del supervisor)
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    let watchId: number | null = null;
-
-    if ('geolocation' in navigator && typeof navigator.geolocation.watchPosition === 'function') {
-      try {
-        watchId = navigator.geolocation.watchPosition(
-          (pos) => {
-            const { latitude, longitude, accuracy, speed, heading } = pos.coords;
-            if (isValidEcuadorCoordinate({ lat: latitude, lng: longitude })) {
-              // Proyectar el marcador sobre el vértice más cercano de la calzada real si existe trazado vial
-              const projected =
-                roadStats.detailedSteps.length >= 2
-                  ? projectPointOntoRoadVertices({ lat: latitude, lng: longitude }, roadStats.detailedSteps)
-                  : null;
-              const targetLat = projected && projected.distanceToRoadMeters <= 60 ? projected.position.lat : latitude;
-              const targetLng = projected && projected.distanceToRoadMeters <= 60 ? projected.position.lng : longitude;
-              const targetHeading =
-                typeof heading === 'number' && Number.isFinite(heading)
-                  ? heading
-                  : projected?.heading ?? null;
-
-              registerNewLiveTrajectoryStep({
-                lat: targetLat,
-                lng: targetLng,
-                accuracy: accuracy || 4.5,
-                nativeSpeedMps: speed,
-                nativeHeading: targetHeading,
-              });
-            }
-          },
-          () => {
-            // Entorno sin sensor GPS físico: el modo "En vivo" avanzará exclusivamente sobre los vértices de la polilínea vial real.
-          },
-          {
-            enableHighAccuracy: true,
-            maximumAge: 0,
-            timeout: 10000,
-          }
-        );
-      } catch {
-        // Ignorar errores en entornos sin geolocation
-      }
+    if (typeof window === 'undefined' || !isViewingSelf || selectedRouteDate !== todayIsoDate) {
+      return;
     }
+    const unsubscribe = sharedGeolocationHub.subscribe({
+      id: 'MapTracker',
+      onPosition: (sample) => {
+        if (isValidEcuadorCoordinate({ lat: sample.lat, lng: sample.lng })) {
+          const projected =
+            roadStats.detailedSteps.length >= 2
+              ? projectPointOntoRoadVertices({ lat: sample.lat, lng: sample.lng }, roadStats.detailedSteps)
+              : null;
+          const targetLat = projected && projected.distanceToRoadMeters <= 60 ? projected.position.lat : sample.lat;
+          const targetLng = projected && projected.distanceToRoadMeters <= 60 ? projected.position.lng : sample.lng;
+          const targetHeading =
+            typeof sample.heading === 'number' && Number.isFinite(sample.heading)
+              ? sample.heading
+              : projected?.heading ?? null;
+
+          registerNewLiveTrajectoryStep({
+            lat: targetLat,
+            lng: targetLng,
+            accuracy: sample.accuracy || 0,
+            nativeSpeedMps: sample.speedMps,
+            nativeHeading: targetHeading,
+          });
+        }
+      },
+    });
 
     return () => {
-      if (watchId !== null && typeof navigator.geolocation?.clearWatch === 'function') {
-        navigator.geolocation.clearWatch(watchId);
-      }
+      unsubscribe();
     };
-  }, [registerNewLiveTrajectoryStep, roadStats.detailedSteps]);
-
-  // Modo "En vivo": mueve el marcador del ejecutivo EXCLUSIVAMENTE sobre los vértices exactos
-  // de la polilínea vial real (`roadStats.detailedSteps`) calculando el rumbo (bearing) real entre vértices
-  useEffect(() => {
-    if (isPlayingRoute) return;
-    if (selectedAgent.currentStatus === 'inactivo') return;
-    if (roadStats.detailedSteps.length < 2) return;
-
-    const initialProjection = projectPointOntoRoadVertices(
-      selectedAgent.currentLocation,
-      roadStats.detailedSteps
-    );
-    let currentVertexIdx = initialProjection
-      ? initialProjection.vertexIndex
-      : Math.max(0, roadStats.detailedSteps.length - 6);
-
-    const initialState = resolveOnRoadVertexState(roadStats.detailedSteps, currentVertexIdx);
-    if (initialState) {
-      setLivePositionOverride(initialState.position);
-      setLiveHeadingDeg(initialState.heading);
-    }
-
-    const interval = setInterval(() => {
-      if (roadStats.detailedSteps.length < 2) return;
-      currentVertexIdx =
-        currentVertexIdx + 1 < roadStats.detailedSteps.length
-          ? currentVertexIdx + 1
-          : Math.max(0, roadStats.detailedSteps.length - Math.min(12, roadStats.detailedSteps.length));
-
-      const nextState = resolveOnRoadVertexState(roadStats.detailedSteps, currentVertexIdx);
-      if (nextState) {
-        setLivePositionOverride(nextState.position);
-        setLiveHeadingDeg(nextState.heading);
-      }
-    }, 5500);
-
-    return () => clearInterval(interval);
   }, [
-    selectedAgent.user.id,
-    selectedAgent.currentLocation,
-    selectedAgent.currentStatus,
-    isPlayingRoute,
+    isViewingSelf,
+    selectedRouteDate,
+    todayIsoDate,
+    registerNewLiveTrajectoryStep,
     roadStats.detailedSteps,
   ]);
 
-  // Posición actual en vivo del ejecutivo seleccionado (bloqueada sobre vértices viales cuando hay ruta real)
+  // Lista unificada y deduplicada de TODOS los usuarios con coordenadas válidas (para modo "Ver todo" y mapa en vivo)
+  const fleetMarkersToRender = useMemo(() => {
+    const byKey = new Map<
+      string,
+      {
+        userKey: string;
+        agentId: string;
+        name: string;
+        avatar: string;
+        roleLabel: string;
+        nivelJerarquico: number;
+        zona: string;
+        position: LatLngPoint;
+        liveRecord: ActiveUserLocationRecord | null;
+        unified: ReturnType<typeof resolveUnifiedFleetTelemetry>;
+      }
+    >();
+
+    const sourceAgents = allAgents.length > 0 ? allAgents : [selectedAgent];
+    for (const ag of sourceAgents) {
+      if (!ag?.user?.id) continue;
+      const uKey = normalizeFleetUserKey(
+        ag.user.id || (ag.user.email || '').split('@')[0] || ag.user.name
+      );
+      if (!uKey) continue;
+      const liveRec = liveFleetByUser[uKey] || null;
+      const unified = resolveUnifiedFleetTelemetry(liveRec, nowTickMs);
+      const isFocused = uKey === selectedUserKey;
+      const historyPtsForDay = dbRouteHistoryByUser[uKey] || [];
+      const lastHistoryPt =
+        historyPtsForDay.length > 0 ? historyPtsForDay[historyPtsForDay.length - 1] : null;
+
+      // REGLA ESTRICTA DÍA A DÍA: Nunca arrastrar coordenadas viejas de días anteriores desde `ag.currentLocation`.
+      // Solo renderizar usuarios con actividad real en `liveFleetByUser` (ya filtrado por fecha) o historial de `selectedRouteDate` (o GPS propio en vivo HOY).
+      const candidatePos =
+        liveRec && isValidGeoCoordinate(liveRec)
+          ? { lat: liveRec.lat, lng: liveRec.lng }
+          : lastHistoryPt && isValidGeoCoordinate(lastHistoryPt)
+          ? { lat: lastHistoryPt.lat, lng: lastHistoryPt.lng }
+          : !isHistoricalMapMode &&
+            isFocused &&
+            isViewingSelf &&
+            livePositionOverride &&
+            isValidGeoCoordinate(livePositionOverride)
+          ? livePositionOverride
+          : null;
+      if (!candidatePos) continue;
+
+      const nivel =
+        liveRec?.nivelJerarquico ??
+        (ag.user.role === 'DIRECTOR_GENERAL'
+          ? 4
+          : ag.user.role === 'SUPERVISOR_REGIONAL'
+          ? 2
+          : 1);
+      const roleLabel =
+        liveRec?.rol ||
+        (ag.user.role === 'DIRECTOR_GENERAL'
+          ? 'Super Admin'
+          : ag.user.role === 'SUPERVISOR_REGIONAL'
+          ? 'Supervisor'
+          : ag.user.role === 'TRANSPORTISTA'
+          ? 'Logística'
+          : 'Ejecutivo');
+
+      byKey.set(uKey, {
+        userKey: uKey,
+        agentId: ag.user.id,
+        name: liveRec?.nombreCompleto || ag.user.name,
+        avatar: ag.user.avatar || '',
+        roleLabel,
+        nivelJerarquico: nivel,
+        zona: liveRec?.zona || ag.user.zone || 'Nacional',
+        position: candidatePos,
+        liveRecord: liveRec,
+        unified,
+      });
+    }
+
+    for (const [uKey, liveRec] of Object.entries(liveFleetByUser)) {
+      if (!liveRec || !isValidGeoCoordinate(liveRec)) continue;
+      if (byKey.has(uKey)) continue;
+      const unified = resolveUnifiedFleetTelemetry(liveRec, nowTickMs);
+      byKey.set(uKey, {
+        userKey: uKey,
+        agentId: uKey,
+        name: liveRec.nombreCompleto || liveRec.usuario || uKey,
+        avatar: '',
+        roleLabel: liveRec.rol || 'Ejecutivo',
+        nivelJerarquico: liveRec.nivelJerarquico || 1,
+        zona: liveRec.zona || 'Nacional',
+        position: { lat: liveRec.lat, lng: liveRec.lng },
+        liveRecord: liveRec,
+        unified,
+      });
+    }
+
+    return Array.from(byKey.values());
+  }, [
+    allAgents,
+    selectedAgent,
+    liveFleetByUser,
+    dbRouteHistoryByUser,
+    isHistoricalMapMode,
+    nowTickMs,
+    selectedUserKey,
+    isViewingSelf,
+    livePositionOverride,
+  ]);
+
+  const liveFleetOnlineCount = useMemo(
+    () => fleetMarkersToRender.filter((m) => m.unified.isLive).length,
+    [fleetMarkersToRender]
+  );
+
+  // Posición actual en vivo del ejecutivo seleccionado (desde fuente única `liveFleetByUser` o último punto real)
   const activeLivePosition = useMemo<LatLngPoint>(() => {
-    if (livePositionOverride && isValidEcuadorCoordinate(livePositionOverride)) {
+    if (selectedLiveRecord && isValidGeoCoordinate(selectedLiveRecord)) {
+      return { lat: selectedLiveRecord.lat, lng: selectedLiveRecord.lng };
+    }
+    if (isViewingSelf && livePositionOverride && isValidEcuadorCoordinate(livePositionOverride)) {
       return livePositionOverride;
     }
-    if (roadStats.detailedSteps.length >= 2) {
-      const snapped = projectPointOntoRoadVertices(
-        selectedAgent.currentLocation,
-        roadStats.detailedSteps
-      );
-      if (snapped) return snapped.position;
+    if (effectiveRouteHistory.length > 0) {
+      const lastHist = effectiveRouteHistory[effectiveRouteHistory.length - 1];
+      if (isValidGeoCoordinate(lastHist)) {
+        return { lat: lastHist.lat, lng: lastHist.lng };
+      }
     }
-    return selectedAgent.currentLocation;
-  }, [livePositionOverride, selectedAgent.currentLocation, roadStats.detailedSteps]);
+    if (isValidGeoCoordinate(selectedAgent.currentLocation)) {
+      return selectedAgent.currentLocation;
+    }
+    return { lat: -2.170998, lng: -79.922359 };
+  }, [
+    selectedLiveRecord,
+    isViewingSelf,
+    livePositionOverride,
+    effectiveRouteHistory,
+    selectedAgent.currentLocation,
+  ]);
 
-  // Plan de Auto-centrado inteligente calculado sobre todos los puntos de ruta activos del ejecutivo
-  const smartRoutePlan = useMemo<SmartAutoCenterPlan>(() => {
-    const collected = collectActiveExecutiveRoutePoints({
-      routeHistory: selectedAgent.routeHistory,
-      visits: selectedAgent.visits,
-      liveTrajectoryNodes,
-      detailedRoadSteps: roadStats.detailedSteps,
-      activeLivePosition,
+  // Nodos reales de trayectoria enriquecidos (rumbo esférico real, km acumulados, paradas >= 5 min <= 35 m, red y batería)
+  const effectiveTrajectoryNodes = useMemo<LiveTrajectoryNode[]>(() => {
+    const rawDbPts = dbRouteHistoryByUser[selectedUserKey] || [];
+    const fallbackMeta = {
+      userId: selectedUserKey,
+      userName: selectedAgent.user.name,
+      battery: selectedUnified.battery,
+      isCharging: selectedUnified.isCharging,
+      deviceType: selectedLiveRecord?.tipoDispositivo || null,
+      networkType: selectedUnified.networkType,
+      networkDetail: selectedUnified.networkDetail,
+      resolveStreetName: resolveExactStreetAddress,
+    };
+
+    if (rawDbPts.length > 0) {
+      return enrichTrajectoryNodes(
+        rawDbPts.map((p) => ({
+          lat: p.lat,
+          lng: p.lng,
+          timestamp: p.timestamp,
+          velocidad: p.velocidad,
+          precision: p.precision,
+          bateria: p.bateria,
+          cargando: p.cargando,
+          tipoDispositivo: p.tipoDispositivo,
+          tipoRed: p.tipoRed,
+          detalleRed: p.detalleRed,
+        })),
+        selectedAgent.visits,
+        fallbackMeta
+      );
+    }
+
+    if (effectiveRouteHistory.length > 0) {
+      return enrichTrajectoryNodes(
+        effectiveRouteHistory.map((pt) => ({
+          lat: pt.lat,
+          lng: pt.lng,
+          timestamp: pt.timestamp,
+          speed: pt.speed,
+          accuracy: pt.accuracy,
+          address: pt.address,
+        })),
+        selectedAgent.visits,
+        fallbackMeta
+      );
+    }
+
+    if (isViewingSelf && selectedRouteDate === todayIsoDate && liveTrajectoryNodes.length > 0) {
+      return enrichTrajectoryNodes(
+        liveTrajectoryNodes.map((n) => ({
+          lat: n.lat,
+          lng: n.lng,
+          timestamp: n.isoTimestamp || n.timestamp,
+          speed: n.speedKmh,
+          accuracy: n.accuracy,
+          address: n.streetName,
+          bateria: n.battery,
+          cargando: n.isCharging,
+          tipoDispositivo: n.deviceType,
+          tipoRed: n.tipoRed,
+          detalleRed: n.detalleRed,
+        })),
+        selectedAgent.visits,
+        fallbackMeta
+      );
+    }
+    return [];
+  }, [
+    dbRouteHistoryByUser,
+    selectedUserKey,
+    effectiveRouteHistory,
+    selectedAgent.user.name,
+    selectedAgent.visits,
+    selectedUnified.battery,
+    selectedUnified.isCharging,
+    selectedUnified.networkType,
+    selectedUnified.networkDetail,
+    selectedLiveRecord?.tipoDispositivo,
+    isViewingSelf,
+    selectedRouteDate,
+    todayIsoDate,
+    liveTrajectoryNodes,
+  ]);
+
+  const selectedUserHasZeroGpsPoints =
+    !isViewAllMode &&
+    !isLoadingRouteHistory &&
+    effectiveRouteHistory.length === 0 &&
+    effectiveTrajectoryNodes.length === 0 &&
+    !selectedUnified.hasValidCoordinates;
+
+  // Trayectorias simultáneas de toda la flota activa para Super Admin o durante Modo Histórico
+  const allFleetTrajectories = useMemo<FleetTrajectoryOverlayItem[]>(() => {
+    const showHistoricalAll = isHistoricalMapMode && canUseHistoricalMapMode;
+    if (!showHistoricalAll && (!showAllFleetTrajectories || !canViewAllFleetTrajectories)) return [];
+    const candidateKeys = Array.from(
+      new Set([
+        ...Object.keys(liveFleetByUser || {}),
+        ...Object.keys(dbRouteHistoryByUser || {}),
+      ])
+    ).sort();
+
+    const items: FleetTrajectoryOverlayItem[] = [];
+    candidateKeys.forEach((uKey, idx) => {
+      const dbPts = (dbRouteHistoryByUser[uKey] || []).filter((p) => isValidGeoCoordinate(p));
+      const marker = fleetMarkersToRender.find((m) => m.userKey === uKey);
+      const pts: LatLngPoint[] = dbPts.map((p) => ({ lat: p.lat, lng: p.lng }));
+      if (marker && isValidGeoCoordinate(marker.position)) {
+        const last = pts[pts.length - 1];
+        if (
+          !last ||
+          Math.abs(last.lat - marker.position.lat) > 0.00005 ||
+          Math.abs(last.lng - marker.position.lng) > 0.00005
+        ) {
+          pts.push(marker.position);
+        }
+      }
+      if (pts.length < 2) return;
+      const liveRec = liveFleetByUser[uKey] || null;
+      const unified = resolveUnifiedFleetTelemetry(liveRec, nowTickMs);
+      const lastDbPt = dbPts.length > 0 ? dbPts[dbPts.length - 1] : null;
+      const matchingAgent = (allAgents.length > 0 ? allAgents : [selectedAgent]).find(
+        (ag) =>
+          normalizeFleetUserKey(
+            ag.user.id || (ag.user.email || '').split('@')[0] || ag.user.name
+          ) === uKey
+      );
+      items.push({
+        userKey: uKey,
+        agentId: marker?.agentId || uKey,
+        name: marker?.name || liveRec?.nombreCompleto || uKey,
+        color: FLEET_TRAJECTORY_PALETTE[idx % FLEET_TRAJECTORY_PALETTE.length],
+        points: pts,
+        pointsCount: pts.length,
+        visitsCount: Array.isArray(matchingAgent?.visits) ? matchingAgent.visits.length : 0,
+        totalKm: Number(calculateRouteDistanceKmFromPoints(pts).toFixed(2)),
+        isLive: unified.isLive,
+        isPulsingLive: unified.isPulsingLive,
+        lastNetworkType: liveRec?.tipoRed ?? lastDbPt?.tipoRed ?? unified.networkType,
+        lastNetworkDetail: liveRec?.detalleRed ?? lastDbPt?.detalleRed ?? unified.networkDetail,
+        lastBattery: unified.battery ?? lastDbPt?.bateria ?? null,
+        lastIsCharging: unified.isCharging ?? lastDbPt?.cargando ?? null,
+        lastDeviceType: liveRec?.tipoDispositivo ?? lastDbPt?.tipoDispositivo ?? null,
+        lastDeviceModel: liveRec?.dispositivo ?? null,
+        lastReportAgeLabel: unified.reportAgeLabel,
+        lastSpeedKmh: unified.speedKmh,
+      });
     });
+    return items;
+  }, [
+    isHistoricalMapMode,
+    canUseHistoricalMapMode,
+    showAllFleetTrajectories,
+    canViewAllFleetTrajectories,
+    liveFleetByUser,
+    dbRouteHistoryByUser,
+    fleetMarkersToRender,
+    allAgents,
+    selectedAgent,
+    nowTickMs,
+  ]);
+
+  // Plan de Auto-centrado inteligente: en "Ver todo" encuadra a TODA la flota activa; en enfoque encuadra la ruta del usuario
+  const smartRoutePlan = useMemo<SmartAutoCenterPlan>(() => {
     const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    if (isViewAllMode) {
+      const fleetPoints = fleetMarkersToRender.map((m) => m.position);
+      const collected = collectActiveExecutiveRoutePoints({
+        routeHistory: fleetPoints,
+        visits: [],
+        liveTrajectoryNodes: [],
+        detailedRoadSteps: [],
+        activeLivePosition: fleetPoints[0] || activeLivePosition,
+      });
+      return computeSmartAutoCenterPlan(collected, {
+        isFullscreen,
+        viewportWidth,
+      });
+    }
+
+    const collected = collectActiveExecutiveRoutePoints({
+      routeHistory: effectiveRouteHistory,
+      visits: selectedAgent.visits,
+      liveTrajectoryNodes: effectiveTrajectoryNodes,
+      detailedRoadSteps: roadStats.detailedSteps,
+      activeLivePosition:
+        selectedUnified.hasValidCoordinates || effectiveRouteHistory.length > 0
+          ? activeLivePosition
+          : undefined,
+    });
     return computeSmartAutoCenterPlan(collected, {
       isFullscreen,
       viewportWidth,
     });
   }, [
-    selectedAgent.routeHistory,
+    isViewAllMode,
+    fleetMarkersToRender,
+    effectiveRouteHistory,
     selectedAgent.visits,
-    liveTrajectoryNodes,
+    effectiveTrajectoryNodes,
     roadStats.detailedSteps,
     activeLivePosition,
+    selectedUnified.hasValidCoordinates,
     isFullscreen,
   ]);
 
@@ -1147,20 +1753,33 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
     }
   }, [isAutoFollowEnabled, isPlayingRoute]);
 
-  // Micro-nodos interactivos (Puntos de Paso y Auditoría) estrictamente sobre la polilínea vial real
+  // Micro-nodos interactivos (Puntos de Paso y Auditoría) estrictamente sobre los datos reales del usuario seleccionado
   const trajectoryCheckpoints = useMemo<LiveTrajectoryNode[]>(() => {
-    if (roadStats.detailedSteps.length < 2) {
+    if (effectiveTrajectoryNodes.length === 0 && effectiveRouteHistory.length === 0) {
       return [];
     }
-    return buildInteractiveTrajectoryCheckpoints(
-      selectedAgent,
-      roadStats.detailedSteps,
-      liveTrajectoryNodes
-    );
-  }, [selectedAgent, roadStats.detailedSteps, liveTrajectoryNodes]);
+    if (roadStats.detailedSteps.length >= 2) {
+      return buildInteractiveTrajectoryCheckpoints(
+        effectiveSelectedAgent,
+        roadStats.detailedSteps,
+        effectiveTrajectoryNodes
+      );
+    }
+    return effectiveTrajectoryNodes;
+  }, [effectiveSelectedAgent, roadStats.detailedSteps, effectiveTrajectoryNodes, effectiveRouteHistory.length]);
 
-  // Métricas en vivo del trayecto: suma estrictamente la distancia real por carretera (`roadStats.roadDistanceKm`)
+  // Métricas en vivo del trayecto: estrictamente basadas en los puntos reales del usuario seleccionado (0 si no tiene puntos)
   const trajectoryVitalMetrics = useMemo(() => {
+    if (trajectoryCheckpoints.length === 0) {
+      return {
+        totalDistanceKm: 0,
+        movingMinutes: 0,
+        stoppedMinutes: 0,
+        unregisteredStopsCount: 0,
+        avgSpeedKmh: 0,
+        maxSpeedKmh: 0,
+      };
+    }
     const computed = computeTrajectoryVitalMetrics(
       trajectoryCheckpoints,
       roadStats.detailedSteps
@@ -1172,15 +1791,53 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
     };
   }, [trajectoryCheckpoints, roadStats.detailedSteps, roadStats.roadDistanceKm]);
 
-  // Animación de "Reproducir Recorrido del Día" estrictamente sobre los vértices viales (`roadStats.detailedSteps`)
-  const playbackPathSteps = useMemo<DetailedStreetStepPoint[]>(() => {
-    return roadStats.detailedSteps.length >= 2 ? roadStats.detailedSteps : [];
-  }, [roadStats.detailedSteps]);
+  // Animación de "Reproducir Recorrido del Día" priorizando los nodos GPS reales con velocidad, hora y paradas
+  const playbackPathSteps = useMemo<
+    Array<
+      DetailedStreetStepPoint & {
+        timestamp?: string;
+        speedKmh?: number;
+        cumulativeDistanceKm?: number;
+        stoppedMinutes?: number;
+      }
+    >
+  >(() => {
+    if (isViewAllMode) return [];
+    if (effectiveTrajectoryNodes.length >= 2) {
+      return effectiveTrajectoryNodes.map((n) => ({
+        lat: n.lat,
+        lng: n.lng,
+        streetName: n.streetName,
+        distanceMeters: 0,
+        durationSeconds: 0,
+        timestamp: n.timestamp,
+        speedKmh: n.speedKmh,
+        cumulativeDistanceKm: n.cumulativeDistanceKm,
+        stoppedMinutes: n.stoppedMinutes,
+      }));
+    }
+    if (roadStats.detailedSteps.length >= 2) {
+      return roadStats.detailedSteps;
+    }
+    return [];
+  }, [isViewAllMode, roadStats.detailedSteps, effectiveTrajectoryNodes]);
 
   useEffect(() => {
+    if (isPlayingRoute && playbackPathSteps.length < 2) {
+      setIsPlayingRoute(false);
+      return;
+    }
     if (!isPlayingRoute || playbackPathSteps.length < 2) return;
 
-    const timer = setInterval(() => {
+    const currentNode = playbackPathSteps[Math.min(playbackStepIndex, playbackPathSteps.length - 1)];
+    const stepDelayMs =
+      currentNode && (currentNode.stoppedMinutes || 0) >= 5
+        ? 900
+        : currentNode && (currentNode.speedKmh || 0) >= 35
+        ? 240
+        : 380;
+
+    const timer = setTimeout(() => {
       setPlaybackStepIndex((prev) => {
         if (prev >= playbackPathSteps.length - 1) {
           setIsPlayingRoute(false);
@@ -1188,10 +1845,10 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
         }
         return prev + 1;
       });
-    }, 350);
+    }, stepDelayMs);
 
-    return () => clearInterval(timer);
-  }, [isPlayingRoute, playbackPathSteps.length]);
+    return () => clearTimeout(timer);
+  }, [isPlayingRoute, playbackStepIndex, playbackPathSteps, setIsPlayingRoute]);
 
   const currentPlaybackState = useMemo(() => {
     if (!isPlayingRoute || playbackPathSteps.length < 2) return null;
@@ -1216,7 +1873,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
       setPlaybackStepIndex(0);
       setIsPlayingRoute(true);
     }
-  }, [isPlayingRoute, playbackPathSteps.length]);
+  }, [isPlayingRoute, playbackPathSteps.length, setIsPlayingRoute]);
 
   // Punto de paso interactivo seleccionado (Tooltip de Auditoría con Geocoding API `es`/`EC`)
   const [selectedTrajectoryNode, setSelectedTrajectoryNode] =
@@ -1266,9 +1923,13 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
   );
 
   // Sincronizar snapshot de telemetría en vivo con el apartado HUD externo (Parte Superior Derecha)
+  const onTelemetrySnapshotChangeRef = useRef(onTelemetrySnapshotChange);
+  onTelemetrySnapshotChangeRef.current = onTelemetrySnapshotChange;
+
   useEffect(() => {
-    if (!onTelemetrySnapshotChange) return;
-    onTelemetrySnapshotChange({
+    const callback = onTelemetrySnapshotChangeRef.current;
+    if (!callback) return;
+    callback({
       trajectoryCheckpoints,
       trajectoryVitalMetrics,
       roadStats,
@@ -1276,7 +1937,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
         isPlaying: isPlayingRoute,
         currentStepIndex: playbackStepIndex,
         totalSteps: playbackPathSteps.length,
-        currentStreetName: currentPlaybackStep?.streetName || 'Av. Juan Tanca Marengo',
+        currentStreetName: currentPlaybackStep?.streetName || 'Sin recorrido registrado',
       },
       hardwareStatus: {
         browserIsOnline,
@@ -1286,7 +1947,6 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
       },
     });
   }, [
-    onTelemetrySnapshotChange,
     trajectoryCheckpoints,
     trajectoryVitalMetrics,
     roadStats,
@@ -1365,16 +2025,81 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
         {/* BARRA DE HERRAMIENTAS SUPERIOR FLOTANTE DE GOOGLE MAPS */}
         <div className="bg-slate-50/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-700/80 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Indicador Oficial Google Maps Producción + Pulso Verde de Rastreo en Vivo */}
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950/90 border border-emerald-200 dark:border-emerald-500/40 text-xs text-slate-700 dark:text-slate-200 shadow-xs">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-              <span className="font-semibold text-emerald-700 dark:text-emerald-300">En vivo</span>
-              <span className="text-slate-300 dark:text-slate-600">|</span>
-              <strong className="text-slate-900 dark:text-amber-400">{selectedAgent.user.name}</strong>
-              <span className="font-mono text-[11px] text-slate-700 dark:text-white bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded tabular-nums">
-                {Math.round(liveSpeedKmh)} km/h
-              </span>
-            </div>
+            {/* Indicador unificado en tiempo real (Ver todo vs Usuario enfocado) */}
+            {isViewAllMode ? (
+              <div
+                data-testid="map-toolbar-live-pill"
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950/90 border text-xs text-slate-700 dark:text-slate-200 shadow-xs ${
+                  liveFleetOnlineCount > 0
+                    ? 'border-emerald-200 dark:border-emerald-500/40'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    liveFleetOnlineCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  }`}
+                />
+                <span className="font-semibold text-slate-900 dark:text-amber-400">
+                  Ver todo
+                </span>
+                <span className="text-slate-300 dark:text-slate-600">|</span>
+                <span className="font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {liveFleetOnlineCount} en vivo
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  · {fleetMarkersToRender.length} en mapa
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <div
+                  data-testid="map-toolbar-live-pill"
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-950/90 border text-xs text-slate-700 dark:text-slate-200 shadow-xs ${
+                    selectedUnified.isLive
+                      ? 'border-emerald-200 dark:border-emerald-500/40'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      selectedUnified.isLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span
+                    className={`font-semibold ${
+                      selectedUnified.isLive
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {selectedUnified.statusLabel}
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-600">|</span>
+                  <strong className="text-slate-900 dark:text-amber-400">
+                    {selectedAgent.user.name}
+                  </strong>
+                  <span className="font-mono text-[11px] text-slate-700 dark:text-white bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded tabular-nums">
+                    {selectedUnified.speedKmh} km/h
+                  </span>
+                  <span className="hidden sm:inline font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    · {selectedUnified.batteryLabel} · {selectedUnified.reportAgeLabel}
+                  </span>
+                </div>
+                {onResetViewAll && (
+                  <button
+                    type="button"
+                    data-testid="map-view-all-fleet-btn"
+                    onClick={onResetViewAll}
+                    className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-white dark:text-amber-300 border border-slate-700 dark:border-amber-500/50 text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+                    title="Volver a la vista simultánea de toda la flota activa"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Ver todo</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Selector de Tipo de Mapa (Carreteras, Satélite, Híbrido, Terreno) */}
             <div className="flex items-center bg-slate-200/70 dark:bg-slate-950/90 rounded-lg p-0.5 border border-slate-200 dark:border-slate-700 text-[11px]">
@@ -1415,6 +2140,90 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               <Layers className="w-3.5 h-3.5" />
               <span>Tráfico</span>
             </button>
+            {/* Selector de Fecha del Recorrido Histórico (por defecto HOY) */}
+            <label
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] ${
+                isHistoricalMapMode
+                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 dark:border-amber-500/70 text-amber-900 dark:text-amber-200'
+                  : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Seleccionar fecha del recorrido y visitas guardadas en base de datos"
+            >
+              <Calendar className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <input
+                ref={datePickerInputRef}
+                type="date"
+                max={todayIsoDate}
+                data-testid="map-route-date-picker"
+                value={selectedRouteDate}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedRouteDate(e.target.value);
+                }}
+                className="bg-transparent text-[11px] font-mono font-semibold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+              />
+              {(isLoadingRouteHistory || isLoadingHistoricalMode) && (
+                <Loader2 className="w-3 h-3 animate-spin text-amber-500 shrink-0" />
+              )}
+            </label>
+
+            {/* Botón rápido Histórico por Día (exclusivo Admin / Jefes / Supervisores) */}
+            {canUseHistoricalMapMode && (
+              <button
+                type="button"
+                data-testid="map-historical-mode-btn"
+                onClick={handleOpenHistoricalDayPicker}
+                className={`px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                  isHistoricalMapMode
+                    ? 'bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950 font-bold shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-400'
+                }`}
+                title="Consultar trayectorias y visitas guardadas de un día anterior"
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>Histórico por Día</span>
+              </button>
+            )}
+
+            {/* Botón exclusivo Super Admin: Ver todas las trayectorias del día simultáneamente */}
+            {canViewAllFleetTrajectories && (
+              <button
+                type="button"
+                data-testid="map-all-trajectories-btn"
+                onClick={() => setShowAllFleetTrajectories((prev) => !prev)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showAllFleetTrajectories
+                    ? 'bg-indigo-600 hover:bg-indigo-500 border-indigo-400 text-white shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-400'
+                }`}
+                title="Dibujar en el mapa las trayectorias del día de todos los usuarios activos con colores distintos"
+              >
+                <Route className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {showAllFleetTrajectories
+                    ? `Trayectorias (${allFleetTrajectories.length})`
+                    : 'Ver todas las trayectorias hoy'}
+                </span>
+              </button>
+            )}
+
+            {/* Indicador discreto de OfflineSyncQueue cuando existen elementos pendientes */}
+            {offlineQueueCounts.total > 0 && (
+              <button
+                type="button"
+                data-testid="map-offline-queue-badge"
+                onClick={() => flushOfflineQueueNow()}
+                disabled={isFlushingOfflineQueue}
+                className="px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-600/60 text-amber-800 dark:text-amber-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                title={`Pendientes por sincronizar: ${offlineQueueCounts.gpsPoints} GPS · ${offlineQueueCounts.visits} visitas. Clic para reintentar ahora.`}
+              >
+                {isFlushingOfflineQueue ? (
+                  <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <CloudOff className="w-3 h-3 shrink-0" />
+                )}
+                <span>Pendientes: {offlineQueueCounts.total}</span>
+              </button>
+            )}
           </div>
 
           {/* Controles de Centrado de Recorrido y Maximización / Vista Completa */}
@@ -1422,6 +2231,7 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
             {onOpenRegisterVisitModal && (
               <button
                 type="button"
+                data-testid="map-register-visit-btn"
                 onClick={onOpenRegisterVisitModal}
                 className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center gap-1 shadow-xs cursor-pointer"
                 title="Registrar o cerrar una visita comercial en ubicación actual"
@@ -1498,6 +2308,35 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
           </div>
         </div>
 
+        {/* BANNER PROMINENTE DE MODO HISTÓRICO (polling en vivo pausado mientras se revisa un día anterior) */}
+        {isHistoricalMapMode && (
+          <div
+            data-testid="map-historical-mode-banner"
+            className="bg-amber-500/15 dark:bg-amber-500/20 border-b border-amber-400/70 dark:border-amber-500/50 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 z-20 shrink-0"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 font-black text-[11px] tracking-wide uppercase">
+                <Clock className="w-3.5 h-3.5" />
+                MODO HISTÓRICO · Gestión del {selectedRouteDateDmy}
+              </span>
+              <span className="text-xs font-medium text-slate-800 dark:text-amber-100">
+                {isLoadingHistoricalMode
+                  ? 'Consultando recorridos y visitas de la fecha seleccionada...'
+                  : `${fleetMarkersToRender.length} usuarios en mapa · ${persistedVisits.length} visitas registradas · Polling en vivo pausado`}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="map-return-live-today-btn"
+              onClick={() => void returnToLiveTodayMode()}
+              className="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
+            >
+              <Radio className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-700" />
+              <span>Volver a En Vivo (Hoy)</span>
+            </button>
+          </div>
+        )}
+
         {/* ALERTA PERSISTENTE DE DIAGNÓSTICO DE API DE RUTAS (CERO FALLBACK SILENCIOSO A LÍNEAS RECTAS) */}
         {roadStats.diagnosticError && (
           <div
@@ -1522,16 +2361,6 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
                 </p>
               </div>
             </div>
-            {isTicAuthorized && (
-              <button
-                type="button"
-                onClick={() => openSysConfigModal()}
-                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Diagnosticar APIs Google Maps</span>
-              </button>
-            )}
           </div>
         )}
 
@@ -1550,6 +2379,31 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
             <span className="font-mono text-red-300 text-[10px]">
               Máx: {Math.max(...roadStats.anomalousSegments.map((s) => s.impliedSpeedKmh))} km/h
             </span>
+          </div>
+        )}
+
+        {/* AVISO CLARO CUANDO EL USUARIO ENFOCADO TIENE 0 PUNTOS GPS PARA LA FECHA SELECCIONADA */}
+        {selectedUserHasZeroGpsPoints && (
+          <div
+            data-testid="map-no-gps-user-notice"
+            className="bg-slate-900/95 border-b border-amber-500/40 px-3.5 py-2 text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs z-20 shrink-0"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="font-semibold">
+                {selectedUserKey} aún no ha activado GPS{' '}
+                {selectedRouteDate === todayIsoDate ? 'hoy' : `el ${selectedRouteDate}`} — Sin puntos registrados
+              </span>
+            </div>
+            {onResetViewAll && (
+              <button
+                type="button"
+                onClick={onResetViewAll}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+              >
+                Ver flota activa
+              </button>
+            )}
           </div>
         )}
 
@@ -1572,8 +2426,10 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
           >
             {/* Efectos de Trazado Vial Exacto por Calles (`steps[].path`), Flechas cada 60px, Auto-Follow y Auto-centrado inteligente */}
             <GoogleMapsCanvasEffects
-              selectedAgent={selectedAgent}
-              liveTrajectoryNodes={liveTrajectoryNodes}
+              selectedAgent={effectiveSelectedAgent}
+              isViewAllMode={isViewAllMode}
+              allFleetTrajectories={allFleetTrajectories}
+              liveTrajectoryNodes={effectiveTrajectoryNodes}
               activeLivePosition={activeLivePosition}
               isAutoFollowEnabled={isAutoFollowEnabled}
               isSmartAutoCenterEnabled={isSmartAutoCenterEnabled}
@@ -1593,34 +2449,83 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               onUserManualMapInteraction={handleUserManualMapInteraction}
               onRoadStatsComputed={setRoadStats}
               onTrajectoryHoverOrClick={handleTrajectoryHoverOrClick}
+              onSelectFleetTrajectory={(traj, position) => {
+                setInfoWindowAgentId(null);
+                setInfoWindowVisit(null);
+                setSelectedTrajectoryNode(null);
+                setSelectedFleetTrajectoryInfo({ traj, position });
+              }}
             />
 
-            {/* Punto de Inicio de Jornada (Bandera de Salida) */}
-            {selectedAgent.routeHistory.length > 0 && (
+            {/* Punto de INICIO de trayectoria (Verde corporativo con hora exacta Ecuador) */}
+            {!isViewAllMode &&
+              effectiveTrajectoryNodes.length > 0 &&
+              isValidGeoCoordinate(effectiveTrajectoryNodes[0]) && (
               <AdvancedMarker
                 position={{
-                  lat: selectedAgent.routeHistory[0].lat,
-                  lng: selectedAgent.routeHistory[0].lng,
+                  lat: effectiveTrajectoryNodes[0].lat,
+                  lng: effectiveTrajectoryNodes[0].lng,
                 }}
-                zIndex={8}
-                title={`Inicio de Jornada (${selectedAgent.activeShiftStartTime || '08:00'})`}
+                zIndex={12}
+                onClick={() => inspectTrajectoryMicroNode(effectiveTrajectoryNodes[0])}
+                title={`Inicio de Ruta (${effectiveTrajectoryNodes[0].timestamp})`}
               >
-                <div className="px-2 py-1 rounded-lg bg-[#0A2540] border-2 border-amber-400 text-amber-300 font-black text-[10px] shadow-xl flex items-center gap-1 whitespace-nowrap">
-                  <span>INICIO RUTA</span>
-                  <span>({selectedAgent.activeShiftStartTime || '08:00'})</span>
+                <div
+                  data-testid="map-route-start-marker"
+                  className="px-2 py-1 rounded-lg bg-emerald-700 border-2 border-white text-white font-black text-[10px] shadow-xl flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                >
+                  <span className="w-2 h-2 rounded-full bg-emerald-200" />
+                  <span>INICIO</span>
+                  <span className="font-mono text-emerald-100">
+                    {effectiveTrajectoryNodes[0].timestamp}
+                  </span>
                 </div>
               </AdvancedMarker>
             )}
 
+            {/* Punto ACTUAL / FIN de trayectoria (Azul en vivo / Rojo histórico con última hora Ecuador) */}
+            {!isViewAllMode &&
+              effectiveTrajectoryNodes.length >= 2 &&
+              (() => {
+                const lastNode = effectiveTrajectoryNodes[effectiveTrajectoryNodes.length - 1];
+                if (!lastNode || !isValidGeoCoordinate(lastNode)) return null;
+                const isHistoricEnd = isHistoricalMapMode || !selectedUnified.isLive;
+                return (
+                  <AdvancedMarker
+                    position={{ lat: lastNode.lat, lng: lastNode.lng }}
+                    zIndex={14}
+                    onClick={() => inspectTrajectoryMicroNode(lastNode)}
+                    title={`${isHistoricEnd ? 'Fin de Ruta' : 'Posición Actual'} (${lastNode.timestamp})`}
+                  >
+                    <div
+                      data-testid="map-route-end-marker"
+                      className={`px-2 py-1 rounded-lg border-2 border-white text-white font-black text-[10px] shadow-xl flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                        isHistoricEnd ? 'bg-rose-600' : 'bg-sky-600'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          isHistoricEnd ? 'bg-rose-200' : 'bg-sky-200 animate-pulse'
+                        }`}
+                      />
+                      <span>{isHistoricEnd ? 'FIN' : 'ACTUAL'}</span>
+                      <span className="font-mono opacity-95">{lastNode.timestamp}</span>
+                    </div>
+                  </AdvancedMarker>
+                );
+              })()}
+
             {/* PUNTOS DE PASO INTERACTIVOS (MICRO-NODOS) A LO LARGO DE LA POLILÍNEA VIAL REAL */}
-            {(() => {
-              const startPt = selectedAgent.routeHistory[0];
+            {!isViewAllMode && (() => {
+              const startPt = effectiveRouteHistory[0];
               const renderedPausePts: { lat: number; lng: number }[] = [];
 
               return trajectoryCheckpoints.map((chkNode, chkIdx) => {
+                if (!isValidGeoCoordinate(chkNode)) return null;
                 const isSelectedNode = selectedTrajectoryNode?.id === chkNode.id;
                 if (
                   startPt &&
+                  isValidGeoCoordinate(startPt) &&
                   (chkIdx === 0 ||
                     calculateDistanceMeters(startPt.lat, startPt.lng, chkNode.lat, chkNode.lng) < 140)
                 ) {
@@ -1671,8 +2576,8 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               });
             })()}
 
-            {/* Tooltip Flotante de Auditoría de Punto de Paso con Geocoding API Oficial (es / EC) */}
-            {selectedTrajectoryNode && (
+            {/* Ventana detallada de punto / parada del recorrido */}
+            {selectedTrajectoryNode && isValidGeoCoordinate(selectedTrajectoryNode) && (
               <InfoWindow
                 position={{
                   lat: selectedTrajectoryNode.lat,
@@ -1683,81 +2588,82 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
                   setGeocodedNodeState(null);
                 }}
               >
-                <div className="text-slate-900 p-1 min-w-[260px] max-w-[310px] text-xs space-y-1.5 font-sans">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-1 gap-2">
-                    <span className="font-black text-[#0A2540] text-xs">
-                      Auditoría de Micro-Nodo Vial
+                <div
+                  data-testid="map-trajectory-node-infowindow"
+                  className="text-slate-900 p-1 min-w-[245px] max-w-[300px] text-xs space-y-2 font-sans"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                    <span className="font-extrabold text-slate-950 truncate">
+                      {selectedTrajectoryNode.userName}
                     </span>
-                    <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono font-bold text-[10px]">
-                      {selectedTrajectoryNode.timestamp}
+                    <span className="text-[11px] font-mono font-semibold text-slate-600 tabular-nums shrink-0">
+                      {selectedTrajectoryNode.timestamp} (EC)
                     </span>
                   </div>
 
-                  <div className="space-y-1 text-[11px]">
-                    <div>
-                      <span className="text-slate-500 font-semibold">Ejecutivo:</span>{' '}
-                      <strong className="text-slate-950">{selectedTrajectoryNode.userName}</strong>
-                    </div>
-                    <div className="flex items-center justify-between bg-slate-100 px-2 py-1 rounded border border-slate-200">
-                      <span>
-                        <b>Velocidad:</b>{' '}
-                        <span className="font-mono font-bold text-emerald-700">
-                          {selectedTrajectoryNode.speedKmh} km/h
-                        </span>
-                      </span>
-                      <span>
-                        <b>Rumbo:</b>{' '}
-                        <span className="font-mono">{selectedTrajectoryNode.heading}°</span>
-                      </span>
-                      <span>
-                        <b>Bat:</b>{' '}
-                        <span className="font-mono font-bold">
-                          {selectedTrajectoryNode.battery}%
-                        </span>
-                      </span>
-                    </div>
-                    <div className="text-slate-800 leading-snug bg-slate-50 p-1.5 rounded border border-slate-200">
-                      <div className="flex items-center justify-between gap-1">
-                        <b>Calle / Avenida (Geocoding API EC):</b>
-                        {geocodedNodeState?.nodeId === selectedTrajectoryNode.id &&
-                          geocodedNodeState.loading && (
-                            <Loader2 className="w-3 h-3 animate-spin text-amber-600" />
-                          )}
-                      </div>
-                      <div className="text-slate-900 font-semibold mt-0.5">
+                  <div className="text-slate-700 leading-snug space-y-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold text-slate-900">
                         {geocodedNodeState?.nodeId === selectedTrajectoryNode.id
                           ? geocodedNodeState.street || geocodedNodeState.formattedAddress
                           : selectedTrajectoryNode.streetName}
-                      </div>
+                      </span>
                       {geocodedNodeState?.nodeId === selectedTrajectoryNode.id &&
-                        !geocodedNodeState.loading && (
-                          <div className="text-[10px] text-slate-600 mt-0.5">
-                            Ciudad: <b>{geocodedNodeState.city}</b>
-                            {geocodedNodeState.errorCode && (
-                              <span className="ml-1.5 text-amber-700 font-mono">
-                                ({geocodedNodeState.errorCode})
-                              </span>
-                            )}
-                          </div>
+                        geocodedNodeState.loading && (
+                          <Loader2 className="w-3 h-3 animate-spin text-amber-600 shrink-0" />
                         )}
                     </div>
-
-                    {selectedTrajectoryNode.isUnregisteredStop &&
-                      (selectedTrajectoryNode.stoppedMinutes || 0) > 5 && (
-                        <div className="p-2 rounded-lg bg-amber-50 border border-amber-400 text-amber-950 font-bold flex items-center gap-1.5">
-                          <span>
-                            Parada detectada: {selectedTrajectoryNode.stoppedMinutes} min (Sin visita
-                            registrada)
-                          </span>
-                        </div>
-                      )}
+                    <div className="grid grid-cols-3 gap-1 pt-0.5 text-[10px] font-mono text-slate-700">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-center">
+                        {selectedTrajectoryNode.speedKmh} km/h
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-center">
+                        ±{Math.round(selectedTrajectoryNode.accuracy || 0)} m
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-center">
+                        {(selectedTrajectoryNode.cumulativeDistanceKm ?? 0).toFixed(2)} km
+                      </span>
+                    </div>
                   </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <DeviceTypeBadge
+                      tipoDispositivo={selectedTrajectoryNode.deviceType ?? selectedLiveRecord?.tipoDispositivo ?? null}
+                      dispositivo={selectedLiveRecord?.dispositivo ?? null}
+                    />
+                    <BatteryStatusBadge
+                      bateria={selectedTrajectoryNode.battery}
+                      cargando={selectedTrajectoryNode.isCharging ?? selectedUnified.isCharging}
+                      tipoDispositivo={selectedTrajectoryNode.deviceType ?? selectedLiveRecord?.tipoDispositivo ?? null}
+                      dispositivo={selectedLiveRecord?.dispositivo ?? null}
+                    />
+                    <NetworkStatusBadge
+                      tipoRed={selectedTrajectoryNode.tipoRed ?? selectedUnified.networkType}
+                      detalleRed={selectedTrajectoryNode.detalleRed ?? selectedUnified.networkDetail}
+                    />
+                  </div>
+
+                  {selectedTrajectoryNode.isClientStop &&
+                    (selectedTrajectoryNode.stoppedMinutes || 0) >= 5 && (
+                      <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-1.5 rounded-lg font-semibold">
+                        Parada en cliente ({selectedTrajectoryNode.matchedVisitName || 'Visita'}):{' '}
+                        {selectedTrajectoryNode.stoppedMinutes} min
+                      </p>
+                    )}
+
+                  {selectedTrajectoryNode.isUnregisteredStop &&
+                    (selectedTrajectoryNode.stoppedMinutes || 0) >= 5 && (
+                      <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 px-2 py-1.5 rounded-lg font-semibold">
+                        Parada no registrada: {selectedTrajectoryNode.stoppedMinutes} min
+                      </p>
+                    )}
                 </div>
               </InfoWindow>
             )}
 
-            {/* MARCADORES NUMERADOS CRONOLÓGICAMENTE DE CADA VISITA (1, 2, 3...) */}
-            {selectedAgent.visits.map((visit, idx) => {
+            {/* MARCADORES NUMERADOS CRONOLÓGICAMENTE DE CADA VISITA (1, 2, 3...) — solo en enfoque de usuario */}
+            {(!isViewAllMode && Array.isArray(selectedAgent.visits) ? selectedAgent.visits : []).map((visit, idx) => {
+              if (!isValidGeoCoordinate(visit)) return null;
               const seqNumber = idx + 1;
               const category = classifyVisitMarkerCategory(visit, fraudCoordsList);
               const isRed = category === 'RED_ALERT';
@@ -1816,8 +2722,8 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
             })}
 
             {/* Marcadores de Alertas Operativas en Ruta */}
-            {activeAlerts
-              .filter((a) => !a.resolved)
+            {(Array.isArray(activeAlerts) ? activeAlerts : [])
+              .filter((a) => !a.resolved && isValidGeoCoordinate(a))
               .map((alt) => (
                 <AdvancedMarker
                   key={alt.id}
@@ -1831,16 +2737,22 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               ))}
 
             {/* Marcador Animado durante la Reproducción del Recorrido del Día */}
-            {isPlayingRoute && currentPlaybackStep && (
+            {isPlayingRoute && currentPlaybackStep && isValidGeoCoordinate(currentPlaybackStep) && (
               <AdvancedMarker
                 position={{ lat: currentPlaybackStep.lat, lng: currentPlaybackStep.lng }}
                 title={`Reproduciendo recorrido: ${selectedAgent.user.name}`}
               >
                 <div className="flex flex-col items-center">
                   <div className="px-2.5 py-1 rounded-full bg-amber-500 text-slate-950 font-black text-[10px] border-2 border-white shadow-2xl flex items-center gap-1.5 whitespace-nowrap">
-                    <span>▶️ {selectedAgent.user.name.split(' ')[0]}</span>
+                    <span>▶️ {(selectedAgent.user?.name || 'Ejecutivo').split(' ')[0]}</span>
+                    {currentPlaybackStep.timestamp && (
+                      <span className="font-mono">{currentPlaybackStep.timestamp}</span>
+                    )}
+                    {typeof currentPlaybackStep.speedKmh === 'number' && (
+                      <span className="font-mono">{currentPlaybackStep.speedKmh} km/h</span>
+                    )}
                     <span className="font-mono">
-                      Paso {playbackStepIndex + 1}/{playbackPathSteps.length}
+                      ({playbackStepIndex + 1}/{playbackPathSteps.length})
                     </span>
                   </div>
                   <div className="w-4 h-4 rounded-full bg-[#FF6D00] border-2 border-white shadow-xl mt-0.5 animate-ping" />
@@ -1848,144 +2760,431 @@ export const MapTracker: React.FC<MapTrackerProps> = ({
               </AdvancedMarker>
             )}
 
-            {/* Marcadores de Ejecutivos / Flota en Tiempo Real con transición suave y pulso verde */}
-            {(allAgents.length > 0 ? allAgents : [selectedAgent]).map((ag) => {
-              const isFocused = ag.user.id === selectedAgent.user.id;
-              const markerPos = isFocused ? activeLivePosition : ag.currentLocation;
-              const markerSpeed = isFocused ? Math.round(liveSpeedKmh) : Math.round(ag.speed);
+            {/* Marcadores simultáneos multi-usuario en tiempo real (color por rol, iniciales, pulso verde si segundosDesdeReporte <= 180) */}
+            {fleetMarkersToRender.map((item) => {
+              const isFocused = !isViewAllMode && item.userKey === selectedUserKey;
+              const isLiveOnline = item.unified.isLive;
+              const isPulsingLive = item.unified.isPulsingLive;
+              const shortDevice = formatShortDeviceKind(
+                item.liveRecord?.tipoDispositivo,
+                item.liveRecord?.dispositivo
+              );
+              const roleBadgeColor =
+                item.nivelJerarquico >= 4
+                  ? 'bg-amber-500 text-slate-950'
+                  : item.nivelJerarquico === 3
+                  ? 'bg-indigo-600 text-white'
+                  : item.nivelJerarquico === 2
+                  ? 'bg-sky-600 text-white'
+                  : 'bg-emerald-600 text-white';
+              const initials = item.name
+                .split(' ')
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((p) => p[0])
+                .join('')
+                .toUpperCase() || item.userKey.slice(0, 2);
 
               return (
                 <AdvancedMarker
-                  key={ag.user.id}
-                  position={markerPos}
+                  key={item.userKey}
+                  position={item.position}
+                  zIndex={isFocused ? 40 : isPulsingLive ? 30 : isLiveOnline ? 24 : 16}
                   onClick={() => {
-                    if (onSelectAgent) onSelectAgent(ag.user.id);
+                    if (onSelectAgent) onSelectAgent(item.agentId);
+                    setInfoWindowVisit(null);
+                    setInfoWindowAgentId(item.userKey);
                   }}
-                  title={`${ag.user.name} (${markerSpeed} km/h)`}
+                  title={`${item.name} · ${item.roleLabel} (${item.unified.speedKmh} km/h · ${item.unified.batteryLabel} · ${shortDevice} · ${item.unified.reportAgeLabel})`}
                 >
-                  <div className="relative flex flex-col items-center cursor-pointer transition-all duration-500 ease-out">
-                    {isFocused && (
+                  <div
+                    data-testid={`map-live-marker-${item.userKey}`}
+                    className="relative flex flex-col items-center cursor-pointer transition-all duration-500 ease-out"
+                  >
+                    {isFocused && isLiveOnline && (
                       <span className="mb-1 px-2 py-0.5 rounded-full bg-emerald-950/95 border border-emerald-400 text-[9px] font-extrabold text-emerald-300 flex items-center gap-1 shadow-lg whitespace-nowrap">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
-                        <span>Rastreando trayecto en vivo • {liveHeadingDeg}°</span>
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full bg-emerald-400 ${
+                            isPulsingLive ? 'animate-ping' : ''
+                          }`}
+                        />
+                        <span>{item.unified.statusLabel} • {liveHeadingDeg}°</span>
                       </span>
                     )}
-                    <div
-                      className={`rounded-full overflow-hidden border-2 shadow-2xl ${
-                        isFocused
-                          ? 'w-11 h-11 border-amber-400 ring-4 ring-emerald-500/40'
-                          : 'w-9 h-9 border-white opacity-90'
-                      }`}
-                    >
-                      <img
-                        src={ag.user.avatar}
-                        alt={ag.user.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                    <div className="relative">
+                      {isPulsingLive && (
+                        <span className="absolute -inset-1 rounded-full bg-emerald-400/45 animate-ping pointer-events-none" />
+                      )}
+                      <div
+                        className={`relative rounded-full overflow-hidden border-2 shadow-2xl ${
+                          isFocused
+                            ? 'w-11 h-11 border-amber-400 ring-4 ring-emerald-500/40'
+                            : isPulsingLive
+                            ? 'w-10 h-10 border-emerald-400 ring-2 ring-emerald-500/45'
+                            : isLiveOnline
+                            ? 'w-10 h-10 border-sky-400 ring-2 ring-sky-500/30'
+                            : 'w-9 h-9 border-slate-300 opacity-85'
+                        }`}
+                      >
+                        {item.avatar ? (
+                          <img
+                            src={item.avatar}
+                            alt={item.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div
+                            className={`w-full h-full ${roleBadgeColor} font-extrabold text-xs flex items-center justify-center`}
+                          >
+                            {initials}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <span className="mt-0.5 px-2 py-0.5 rounded bg-slate-950/90 border border-amber-500/50 text-[10px] font-bold text-amber-300 whitespace-nowrap shadow">
-                      {ag.user.name.split(' ')[0]} · {markerSpeed} km/h
-                    </span>
+                    <div className="mt-0.5 px-2 py-0.5 rounded-md bg-slate-950/92 border border-amber-500/50 text-[10px] leading-tight text-center shadow whitespace-nowrap">
+                      <div className="font-bold text-amber-300 flex items-center justify-center gap-1">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            isPulsingLive
+                              ? 'bg-emerald-400 animate-pulse'
+                              : isLiveOnline
+                              ? 'bg-sky-400'
+                              : 'bg-slate-400'
+                          }`}
+                        />
+                        <span>{item.name.split(' ').slice(0, 2).join(' ')}</span>
+                        <span className="text-[9px] text-slate-300 font-semibold">· {shortDevice}</span>
+                      </div>
+                      <div className="text-[9px] font-mono text-slate-200 flex items-center justify-center gap-1">
+                        <span>
+                          {item.unified.speedKmh} km/h · {item.unified.reportAgeLabel}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            item.unified.battery === null
+                              ? 'text-slate-400'
+                              : item.unified.battery <= 20
+                              ? 'text-red-400'
+                              : item.unified.battery <= 50
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                          }`}
+                        >
+                          · {item.unified.batteryLabel}
+                        </span>
+                      </div>
+                    </div>
                   </div>
                 </AdvancedMarker>
               );
             })}
 
-            {/* InfoWindow Enriquecido de Google Maps al hacer clic en cualquier visita */}
-            {infoWindowVisit && (
-              <InfoWindow
-                position={{
-                  lat: infoWindowVisit.visit.lat,
-                  lng: infoWindowVisit.visit.lng,
-                }}
-                onCloseClick={() => setInfoWindowVisit(null)}
-              >
-                <div className="text-slate-900 p-1 min-w-[255px] max-w-[300px] text-xs space-y-2 font-sans">
-                  <div className="flex items-center justify-between border-b border-slate-200 pb-1.5 gap-2">
-                    <span className="font-black text-[#0A2540] text-xs">
-                      Parada #{infoWindowVisit.seqNumber} de {selectedAgent.visits.length}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 font-mono font-bold text-[10px]">
-                      {infoWindowVisit.visit.actualArrivalTime ||
-                        infoWindowVisit.visit.scheduledTime}
-                    </span>
-                  </div>
+            {/* Ventana rápida (InfoWindow) del usuario/ejecutivo en el mapa alimentada por `liveFleetByUser` */}
+            {infoWindowAgentId && (() => {
+              const targetKey = normalizeFleetUserKey(infoWindowAgentId);
+              const targetItem = fleetMarkersToRender.find((m) => m.userKey === targetKey);
+              if (!targetItem || !isValidGeoCoordinate(targetItem.position)) return null;
+              const liveMatch = targetItem.liveRecord;
 
-                  <div>
-                    <div className="font-bold text-slate-950 text-sm">
-                      {infoWindowVisit.visit.name}
+              return (
+                <InfoWindow
+                  position={targetItem.position}
+                  onCloseClick={() => setInfoWindowAgentId(null)}
+                >
+                  <div
+                    data-testid="map-agent-infowindow"
+                    className="text-slate-900 p-1 min-w-[235px] max-w-[290px] text-xs space-y-2 font-sans"
+                  >
+                    <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-slate-200">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-slate-950 text-sm leading-tight truncate">
+                          {targetItem.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          {targetItem.roleLabel} · {targetItem.zona} · {targetItem.unified.statusLabel}
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">
+                        {targetItem.unified.speedKmh} km/h
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-600">
-                      {infoWindowVisit.visit.companyName} · RUC:{' '}
-                      <b>{infoWindowVisit.visit.clientRuc || '0992348192001'}</b>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <DeviceTypeBadge
+                        tipoDispositivo={liveMatch?.tipoDispositivo ?? null}
+                        dispositivo={liveMatch?.dispositivo ?? null}
+                      />
+                      <BatteryStatusBadge
+                        bateria={targetItem.unified.battery}
+                        cargando={targetItem.unified.isCharging}
+                        tipoDispositivo={liveMatch?.tipoDispositivo ?? null}
+                        dispositivo={liveMatch?.dispositivo ?? null}
+                      />
+                      <NetworkStatusBadge
+                        tipoRed={targetItem.unified.networkType}
+                        detalleRed={targetItem.unified.networkDetail}
+                      />
                     </div>
-                    <div className="text-[11px] text-slate-700 mt-1">
-                      📍{' '}
-                      {infoWindowVisit.visit.reverseGeocodedAddress ||
-                        infoWindowVisit.visit.address}
+
+                    <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-500 font-mono">
+                      <span>GPS: {targetItem.unified.reportAgeLabel}</span>
+                      <span>
+                        {targetItem.position.lat.toFixed(4)}, {targetItem.position.lng.toFixed(4)}
+                      </span>
                     </div>
                   </div>
+                </InfoWindow>
+              );
+            })()}
 
-                  <div className="bg-slate-100 p-2 rounded-lg border border-slate-200 text-[11px] space-y-0.5">
-                    <div>
-                      <b>Gestión:</b> {formatVisitActivitiesLabel(infoWindowVisit.visit)}{' '}
-                      ({infoWindowVisit.visit.operationStatus || 'Concretado'})
+            {/* Ventana resumen al tocar una trayectoria en modo "Ver todas las trayectorias hoy" */}
+            {selectedFleetTrajectoryInfo &&
+              isValidGeoCoordinate(selectedFleetTrajectoryInfo.position) && (
+                <InfoWindow
+                  position={selectedFleetTrajectoryInfo.position}
+                  onCloseClick={() => setSelectedFleetTrajectoryInfo(null)}
+                >
+                  <div
+                    data-testid="fleet-trajectory-summary-infowindow"
+                    className="text-slate-900 p-1 min-w-[245px] max-w-[295px] text-xs space-y-2 font-sans"
+                  >
+                    <div className="flex items-start justify-between gap-2 pb-1.5 border-b border-slate-200">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: selectedFleetTrajectoryInfo.traj.color }}
+                        />
+                        <span className="font-extrabold text-slate-950 text-sm truncate">
+                          {selectedFleetTrajectoryInfo.traj.name}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 shrink-0">
+                        {selectedFleetTrajectoryInfo.traj.totalKm} km
+                      </span>
                     </div>
+
+                    <div className="grid grid-cols-3 gap-1 text-[10px] font-mono text-slate-700">
+                      <span className="px-1.5 py-1 rounded bg-slate-100 text-center">
+                        {selectedFleetTrajectoryInfo.traj.pointsCount} pts GPS
+                      </span>
+                      <span className="px-1.5 py-1 rounded bg-slate-100 text-center">
+                        {selectedFleetTrajectoryInfo.traj.visitsCount} visitas
+                      </span>
+                      <span className="px-1.5 py-1 rounded bg-slate-100 text-center">
+                        {selectedFleetTrajectoryInfo.traj.lastSpeedKmh ?? 0} km/h
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <NetworkStatusBadge
+                        tipoRed={selectedFleetTrajectoryInfo.traj.lastNetworkType}
+                        detalleRed={selectedFleetTrajectoryInfo.traj.lastNetworkDetail}
+                      />
+                      <BatteryStatusBadge
+                        bateria={selectedFleetTrajectoryInfo.traj.lastBattery ?? null}
+                        cargando={selectedFleetTrajectoryInfo.traj.lastIsCharging ?? null}
+                        tipoDispositivo={selectedFleetTrajectoryInfo.traj.lastDeviceType ?? null}
+                        dispositivo={selectedFleetTrajectoryInfo.traj.lastDeviceModel ?? null}
+                      />
+                    </div>
+
+                    {onSelectAgent && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectAgent(selectedFleetTrajectoryInfo.traj.agentId);
+                          setSelectedFleetTrajectoryInfo(null);
+                        }}
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-[11px] cursor-pointer"
+                      >
+                        Enfocar recorrido de {selectedFleetTrajectoryInfo.traj.name.split(' ')[0]}
+                      </button>
+                    )}
+                  </div>
+                </InfoWindow>
+              )}
+
+            {/* Ventana rápida al tocar un pin numerado de visita en el mapa */}
+            {infoWindowVisit && isValidGeoCoordinate(infoWindowVisit.visit) && (() => {
+              const dbMeta = (infoWindowVisit.visit as any).dbVisitMeta as
+                | PersistedVisitRecord
+                | undefined;
+              const photoSrc = dbMeta?.fotoBase64 || infoWindowVisit.visit.evidenceUrl || null;
+              const observationsText =
+                dbMeta?.observaciones ||
+                infoWindowVisit.visit.visita?.comentario ||
+                infoWindowVisit.visit.notes ||
+                '';
+
+              return (
+                <InfoWindow
+                  position={{
+                    lat: infoWindowVisit.visit.lat,
+                    lng: infoWindowVisit.visit.lng,
+                  }}
+                  onCloseClick={() => setInfoWindowVisit(null)}
+                >
+                  <div
+                    data-testid="map-visit-pin-infowindow"
+                    className="text-slate-900 p-1 min-w-[245px] max-w-[300px] text-xs space-y-2 font-sans"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="font-bold text-slate-800">
+                        Visita #{infoWindowVisit.seqNumber} de {selectedAgent.visits.length}
+                      </span>
+                      <span className="tabular-nums font-mono">
+                        {infoWindowVisit.visit.actualArrivalTime ||
+                          infoWindowVisit.visit.scheduledTime}{' '}
+                        · {dbMeta?.duracionMinutos ?? infoWindowVisit.visit.durationMinutes ?? 15} min
+                      </span>
+                    </div>
+
                     <div>
-                      <b>Permanencia:</b> {infoWindowVisit.visit.durationMinutes || 35} min
-                      {infoWindowVisit.visit.invoiceOrReceiptNumber && (
-                        <>
-                          {' '}· <b>Doc:</b> {infoWindowVisit.visit.invoiceOrReceiptNumber}
-                        </>
+                      <p className="font-bold text-slate-950 text-sm leading-snug">
+                        {infoWindowVisit.visit.name}
+                      </p>
+                      <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">
+                        {infoWindowVisit.visit.reverseGeocodedAddress ||
+                          infoWindowVisit.visit.address}
+                      </p>
+                    </div>
+
+                    {/* Estado de Geocerca y Sincronización */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {dbMeta?.distanciaMetros !== null && dbMeta?.distanciaMetros !== undefined ? (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            dbMeta.dentroGeocerca
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {dbMeta.distanciaMetros}m ·{' '}
+                          {dbMeta.dentroGeocerca ? 'Dentro de geocerca' : 'Fuera de rango'}
+                        </span>
+                      ) : null}
+                      {dbMeta?.syncStatus === 'PENDING_SYNC' && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-900">
+                          Guardado local · Pendiente de sincronizar
+                        </span>
                       )}
                     </div>
-                    {infoWindowVisit.visit.venta && (
-                      <div className="text-emerald-700 font-bold">
-                        Venta: ${infoWindowVisit.visit.venta.monto.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
-                        {infoWindowVisit.visit.venta.numeroPedido ? ` (${infoWindowVisit.visit.venta.numeroPedido})` : ''}
+
+                    <div className="pt-1.5 border-t border-slate-100 text-[11px] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800">
+                          {dbMeta?.tipoVisita || formatVisitActivitiesLabel(infoWindowVisit.visit)}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[10px]">
+                          {dbMeta?.resultado || infoWindowVisit.visit.operationStatus || 'Visitado'}
+                        </span>
                       </div>
-                    )}
-                    {infoWindowVisit.visit.cobranza && (
-                      <div className="text-purple-700 font-bold">
-                        Cobranza: ${infoWindowVisit.visit.cobranza.montoCobrado.toLocaleString('es-EC', { minimumFractionDigits: 2 })} USD
-                        {infoWindowVisit.visit.cobranza.numeroRecibo ? ` (${infoWindowVisit.visit.cobranza.numeroRecibo})` : ''}
-                      </div>
-                    )}
-                    {infoWindowVisit.visit.visita?.comentario && (
-                      <div className="text-sky-800 italic">
-                        Visita: &ldquo;{infoWindowVisit.visit.visita.comentario}&rdquo;
-                      </div>
-                    )}
-                    {!infoWindowVisit.visit.venta &&
-                      !infoWindowVisit.visit.cobranza &&
-                      (infoWindowVisit.visit.orderAmount || infoWindowVisit.visit.collectedAmount) && (
-                        <div className="text-emerald-700 font-bold">
-                          Monto: $
-                          {(
-                            infoWindowVisit.visit.orderAmount ||
-                            infoWindowVisit.visit.collectedAmount ||
-                            0
-                          ).toLocaleString('es-EC', { minimumFractionDigits: 2 })}{' '}
-                          USD
+                      {infoWindowVisit.visit.venta && (
+                        <div className="text-emerald-700 font-semibold tabular-nums">
+                          Venta: $
+                          {infoWindowVisit.visit.venta.monto.toLocaleString('es-EC', {
+                            minimumFractionDigits: 2,
+                          })}
                         </div>
                       )}
-                  </div>
+                      {infoWindowVisit.visit.cobranza && (
+                        <div className="text-purple-700 font-semibold tabular-nums">
+                          Cobranza: $
+                          {infoWindowVisit.visit.cobranza.montoCobrado.toLocaleString('es-EC', {
+                            minimumFractionDigits: 2,
+                          })}
+                        </div>
+                      )}
+                      {observationsText && (
+                        <div className="text-slate-600 line-clamp-3">
+                          &ldquo;{observationsText}&rdquo;
+                        </div>
+                      )}
+                      {photoSrc && (
+                        <img
+                          src={photoSrc}
+                          alt={`Evidencia ${infoWindowVisit.visit.name}`}
+                          className="w-full h-24 object-cover rounded-lg border border-slate-200 mt-1"
+                        />
+                      )}
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDetailModalVisit(infoWindowVisit);
-                    }}
-                    className="w-full py-2 px-3 rounded-lg bg-[#0A2540] hover:bg-slate-800 text-amber-400 font-bold text-xs flex items-center justify-center gap-1.5 shadow cursor-pointer"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Ver Ficha 5 Secciones & Street View</span>
-                  </button>
-                </div>
-              </InfoWindow>
-            )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailModalVisit(infoWindowVisit);
+                      }}
+                      className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Ver detalle completo</span>
+                    </button>
+                  </div>
+                </InfoWindow>
+              );
+            })()}
           </GoogleMapEngine>
+
+          {/* LEYENDA FLOTANTE DE TODAS LAS TRAYECTORIAS DEL DÍA (SUPER ADMIN) */}
+          {showAllFleetTrajectories && canViewAllFleetTrajectories && (
+            <div
+              data-testid="all-trajectories-legend"
+              className="absolute top-3 left-3 z-20 max-w-[260px] max-h-[220px] overflow-y-auto bg-[#0F172A]/95 backdrop-blur-md px-3 py-2 rounded-xl border border-indigo-400/50 text-[11px] text-slate-100 shadow-2xl space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-700/80">
+                <span className="font-extrabold text-indigo-300 flex items-center gap-1.5">
+                  <Route className="w-3.5 h-3.5" />
+                  <span>Trayectorias ({selectedRouteDate})</span>
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {allFleetTrajectories.length} rutas
+                </span>
+              </div>
+              {allFleetTrajectories.length === 0 ? (
+                <p className="text-[10px] text-slate-400 py-1">
+                  {isLoadingRouteHistory
+                    ? 'Cargando recorridos de toda la flota...'
+                    : 'Sin trayectorias con 2+ puntos GPS para esta fecha.'}
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {allFleetTrajectories.map((traj) => (
+                    <button
+                      key={traj.userKey}
+                      type="button"
+                      onClick={() => {
+                        if (onSelectAgent) onSelectAgent(traj.agentId);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-slate-800/80 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-3 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: traj.color }}
+                        />
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            traj.isPulsingLive
+                              ? 'bg-emerald-400 animate-pulse'
+                              : traj.isLive
+                              ? 'bg-sky-400'
+                              : 'bg-slate-500'
+                          }`}
+                        />
+                        <span className="truncate font-semibold text-slate-100">
+                          {traj.name.split(' ').slice(0, 2).join(' ')}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-300 shrink-0">
+                        {traj.totalKm} km
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* LEYENDA INFERIOR DE COLORES DE MARCADORES, MICRO-NODOS Y VECTORES */}
           <div className="absolute bottom-8 left-3 max-w-[calc(100%-5rem)] z-20 bg-[#0F172A]/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700/90 text-[11px] text-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1 shadow-xl">

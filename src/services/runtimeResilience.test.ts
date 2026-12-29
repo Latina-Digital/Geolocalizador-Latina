@@ -15,12 +15,12 @@ import {
   buildUnifiedCriticalAlerts,
   computePlatformStatusData,
 } from './platformAndAlertsEngine';
+import { INITIAL_GEOFENCES } from '../data/mockData';
 import {
-  INITIAL_AGENTS_STATE,
-  INITIAL_ALERTS,
-  INITIAL_GEOFENCES,
-  INITIAL_USERS,
-} from '../data/mockData';
+  TEST_AGENTS_STATE,
+  TEST_ALERTS,
+  TEST_USERS,
+} from './commercialFixtures.test';
 
 describe('runtimeResilience — Prevención de WSOD, Mixed Content y Caché Corrupta', () => {
   it('getProvisionedGoogleMapsKey retorna string seguro sin lanzar ReferenceError', () => {
@@ -29,8 +29,8 @@ describe('runtimeResilience — Prevención de WSOD, Mixed Content y Caché Corr
   });
 
   it('sanitizeStoredAlerts repara alertas legadas sin type, timestamp ni coordenadas', () => {
-    const legacyRaw = [{ id: 'bad-1', agentId: 'agt-1', description: 'legacy alert' }];
-    const clean = sanitizeStoredAlerts(legacyRaw, INITIAL_ALERTS);
+    const legacyRaw = [{ id: 'bad-1', agentId: 'exec-test-1', description: 'legacy alert' }];
+    const clean = sanitizeStoredAlerts(legacyRaw, TEST_ALERTS);
     assert.equal(clean.length, 1);
     assert.equal(clean[0].type, 'PARADA_PROLONGADA');
     assert.equal(typeof clean[0].lat, 'number');
@@ -38,18 +38,18 @@ describe('runtimeResilience — Prevención de WSOD, Mixed Content y Caché Corr
     assert.equal(Number.isNaN(Date.parse(clean[0].timestamp)), false);
 
     // Non-array falls back safely
-    assert.deepEqual(sanitizeStoredAlerts({ broken: true }, INITIAL_ALERTS), INITIAL_ALERTS);
+    assert.deepEqual(sanitizeStoredAlerts({ broken: true }, TEST_ALERTS), TEST_ALERTS);
   });
 
   it('sanitizeStoredAgents y sanitizeStoredUser recuperan estado válido ante objetos corruptos', () => {
-    const corruptedAgents = { 'agt-1': { user: { id: 'agt-1' } } };
-    const cleanAgents = sanitizeStoredAgents(corruptedAgents, INITIAL_AGENTS_STATE);
-    assert.ok(cleanAgents['agt-1']);
-    assert.ok(cleanAgents['agt-1'].user.name.length > 0);
-    assert.ok(Array.isArray(cleanAgents['agt-1'].visits));
+    const corruptedAgents = { 'exec-test-1': { user: { id: 'exec-test-1' } } };
+    const cleanAgents = sanitizeStoredAgents(corruptedAgents, TEST_AGENTS_STATE);
+    assert.ok(cleanAgents['exec-test-1']);
+    assert.ok(cleanAgents['exec-test-1'].user.name.length > 0);
+    assert.ok(Array.isArray(cleanAgents['exec-test-1'].visits));
 
-    const cleanUser = sanitizeStoredUser({ broken: 123 }, INITIAL_USERS[0]);
-    assert.equal(cleanUser.id, INITIAL_USERS[0].id);
+    const cleanUser = sanitizeStoredUser({ broken: 123 }, TEST_USERS[0]);
+    assert.equal(cleanUser.id, TEST_USERS[0].id);
 
     const cleanGeo = sanitizeStoredGeofences('not-an-array', INITIAL_GEOFENCES);
     assert.deepEqual(cleanGeo, INITIAL_GEOFENCES);
@@ -85,7 +85,7 @@ describe('runtimeResilience — Prevención de WSOD, Mixed Content y Caché Corr
     const origWindow = (globalThis as any).window;
     (globalThis as any).window = { location: { protocol: 'https:' } };
     try {
-      const cfg = getDefaultSysConfig();
+      const cfg = { ...getDefaultSysConfig(), baseUrl: 'http://192.168.1.50:8080' };
       const res = await executeLatinaApiFetch('/api/Cobranzas/FacturasPendientes', {}, cfg, null);
       assert.equal(res.ok, false);
       assert.equal(res.status, 0);

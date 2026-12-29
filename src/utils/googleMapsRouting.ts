@@ -11,6 +11,7 @@
  */
 
 import { ActivityType, AgentRealTimeState, ClientVisit, LatLngPoint } from '../types';
+import { safeFetchJson } from '../services/safeHttpClient';
 import {
   LiveTrajectoryNode,
   calculateBearingDegrees,
@@ -1113,8 +1114,8 @@ export function resetRoadsApiSessionState(): void {
 }
 
 function getConfiguredClientGmapsKeyHeader(): Record<string, string> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
     const raw = window.localStorage.getItem(SYS_CONFIG_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
@@ -1123,7 +1124,7 @@ function getConfiguredClientGmapsKeyHeader(): Record<string, string> {
       return { 'x-geolatina-gmaps-key': key };
     }
   } catch {
-    // ignore storage read error
+    // ignore storage read error or iframe SecurityError
   }
   return {};
 }
@@ -1285,7 +1286,7 @@ export async function computeStreetNetworkRouteWithDirectionsService(
     // Transport 1 (Primary): Server-side Routes API v2 Proxy (Zero CORS, TRAFFIC_AWARE, HIGH_QUALITY, EC)
     if (typeof fetch === 'function') {
       try {
-        const resp = await fetch('/api/gmp/routes', {
+        const resp = await safeFetchJson<any>('/api/gmp/routes', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1296,27 +1297,25 @@ export async function computeStreetNetworkRouteWithDirectionsService(
             destination: chunk.destination,
             intermediates: chunk.intermediates,
           }),
+          timeoutMs: 10000,
         });
 
-        const contentType = resp.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const payload = await resp.json();
-          if (resp.ok && payload?.ok && payload.route) {
-            const { coords, steps } = extractStepGeometryFromRoutesApiV2Route(payload.route);
-            if (coords.length >= 2) {
-              steps.forEach((st) => appendUniqueRoadCoord(st.lat, st.lng, st.streetName));
-              totalDistanceMeters += Number(payload.route.distanceMeters || 0);
-              totalDurationSeconds += parseDurationSeconds(payload.route.duration);
-              usedSource = 'ROUTES_API_V2';
-              chunkResolved = true;
-            }
-          } else if (payload && payload.ok === false) {
-            lastError = classifyGoogleMapsApiError(
-              'Routes API',
-              String(payload.code || `HTTP_${resp.status}`),
-              String(payload.message || 'Error en Routes API v2')
-            );
+        const payload = resp.data;
+        if (resp.ok && payload?.ok && payload.route) {
+          const { coords, steps } = extractStepGeometryFromRoutesApiV2Route(payload.route);
+          if (coords.length >= 2) {
+            steps.forEach((st) => appendUniqueRoadCoord(st.lat, st.lng, st.streetName));
+            totalDistanceMeters += Number(payload.route.distanceMeters || 0);
+            totalDurationSeconds += parseDurationSeconds(payload.route.duration);
+            usedSource = 'ROUTES_API_V2';
+            chunkResolved = true;
           }
+        } else if (payload && payload.ok === false) {
+          lastError = classifyGoogleMapsApiError(
+            'Routes API',
+            String(payload.code || `HTTP_${resp.status}`),
+            String(payload.message || 'Error en Routes API v2')
+          );
         }
       } catch (proxyErr: any) {
         // If Express proxy is unreachable, try modern JS SDK Route.computeRoutes below
@@ -1532,7 +1531,7 @@ export async function snapBreadcrumbsToEcuadorRoads(
       }
 
       try {
-        const resp = await fetch('/api/gmp/snap-to-roads', {
+        const resp = await safeFetchJson<any>('/api/gmp/snap-to-roads', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1542,9 +1541,10 @@ export async function snapBreadcrumbsToEcuadorRoads(
             points: batch.map((p) => ({ lat: p.lat, lng: p.lng })),
             interpolate: true,
           }),
+          timeoutMs: 10000,
         });
 
-        const payload = await resp.json().catch(() => null);
+        const payload = resp.data;
         if (resp.ok && payload?.ok && Array.isArray(payload.snappedPoints) && payload.snappedPoints.length > 0) {
           const batchPath: LatLngPoint[] = [];
           const batchSteps: DetailedStreetStepPoint[] = [];
@@ -1657,16 +1657,17 @@ export async function reverseGeocodeRoadPoint(
   }
 
   try {
-    const resp = await fetch(
+    const resp = await safeFetchJson<any>(
       `/api/gmp/geocode?lat=${encodeURIComponent(lat.toFixed(6))}&lng=${encodeURIComponent(lng.toFixed(6))}`,
       {
         method: 'GET',
         headers: {
           ...getConfiguredClientGmapsKeyHeader(),
         },
+        timeoutMs: 10000,
       }
     );
-    const payload = await resp.json().catch(() => null);
+    const payload = resp.data;
     if (resp.ok && payload?.ok) {
       const okRes: ReverseGeocodeRoadResult = {
         ok: true,
@@ -1764,28 +1765,17 @@ export async function runGoogleMapsPlatformHealthCheck(
     headers['x-geolatina-gmaps-key'] = customApiKey.trim();
   }
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutHandle = controller ? setTimeout(() => controller.abort(), 12000) : null;
-
   try {
-    const resp = await fetch('/api/gmp/health', {
+    const resp = await safeFetchJson<any>('/api/gmp/health', {
       method: 'POST',
       headers,
       body: JSON.stringify({}),
-      signal: controller?.signal,
+      timeoutMs: 10000,
     });
-    if (timeoutHandle) clearTimeout(timeoutHandle);
-
-    let data: any = null;
-    try {
-      const rawText = await resp.text();
-      data = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      data = null;
-    }
+    const data = resp.data;
 
     if (!resp.ok && !data?.apis) {
-      throw new Error(`HTTP ${resp.status} al consultar /api/gmp/health`);
+      throw new Error(resp.error || `HTTP ${resp.status} al consultar /api/gmp/health`);
     }
 
     const roadsResult: GmpApiSingleCheck = data?.apis?.roads || {
@@ -1817,7 +1807,6 @@ export async function runGoogleMapsPlatformHealthCheck(
       },
     };
   } catch (err: any) {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
     const netFail = (name: string): GmpApiSingleCheck => ({
       ok: false,
       code: 'SERVER_PROXY_UNREACHABLE',

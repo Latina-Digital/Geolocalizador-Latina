@@ -6,12 +6,15 @@ import {
   formatFraudAlertTitle,
   formatOperationalAlertTitle,
 } from './platformAndAlertsEngine';
-import { INITIAL_AGENTS_STATE, INITIAL_ALERTS } from '../data/mockData';
+import {
+  TEST_AGENTS_STATE,
+  TEST_ALERTS,
+  TEST_FRAUD_ALERTS,
+} from './commercialFixtures.test';
 import { getDefaultSysConfig, LatinaUserSession } from './latinaApiEngine';
-import { loadGpsFraudAlerts } from './geoIntegrityGuard';
 import { loadAuditLogs } from './geoAuditLogger';
 
-const ALL_AGENTS = Object.values(INITIAL_AGENTS_STATE);
+const ALL_AGENTS = Object.values(TEST_AGENTS_STATE);
 const DEFAULT_CONFIG = getDefaultSysConfig();
 const MOCK_SESSION: LatinaUserSession = {
   usuario: 'XBRIONES',
@@ -33,7 +36,7 @@ describe('platformAndAlertsEngine — Estado de Plataforma y Centro Unificado de
   it('calcula correctamente la telemetría de flota, batería promedio y checklist de servicios cuando la plataforma está operativa', () => {
     const data = computePlatformStatusData({
       apiSemaphore: 'CONNECTED',
-      latinaConfig: DEFAULT_CONFIG,
+      latinaConfig: { ...DEFAULT_CONFIG, baseUrl: 'https://syspro.latina.ec' },
       latinaSession: MOCK_SESSION,
       lastPingLatencyMs: 42,
       agents: ALL_AGENTS,
@@ -88,11 +91,11 @@ describe('platformAndAlertsEngine — Estado de Plataforma y Centro Unificado de
   });
 
   it('unifica y reconcilia exactamente alertas Anti-Fraude GPS y Operativas en Ruta sin códigos SNAKE_CASE ni backticks', () => {
-    const fraudAlerts = loadGpsFraudAlerts();
+    const fraudAlerts = TEST_FRAUD_ALERTS;
     const summary = buildUnifiedCriticalAlerts({
       scopeLabel: 'Consolidado Nacional',
       scopedAgents: ALL_AGENTS,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: fraudAlerts,
       canSeeFraudAlerts: true,
     });
@@ -120,11 +123,11 @@ describe('platformAndAlertsEngine — Estado de Plataforma y Centro Unificado de
   });
 
   it('oculta alertas anti-fraude si canSeeFraudAlerts es false y respeta el alcance de agentes filtrados', () => {
-    const fraudAlerts = loadGpsFraudAlerts();
+    const fraudAlerts = TEST_FRAUD_ALERTS;
     const withoutFraudPerm = buildUnifiedCriticalAlerts({
       scopeLabel: 'Solo Operativas',
       scopedAgents: ALL_AGENTS,
-      operationalAlerts: INITIAL_ALERTS,
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: fraudAlerts,
       canSeeFraudAlerts: false,
     });
@@ -136,16 +139,16 @@ describe('platformAndAlertsEngine — Estado de Plataforma y Centro Unificado de
     );
     assert.equal(withoutFraudPerm.totalActive, withoutFraudPerm.openOperationalCount);
 
-    // Filtrar solo a un agente sin alertas activas ('agt-2' Elena Mendoza)
-    const onlyElena = buildUnifiedCriticalAlerts({
-      scopeLabel: 'Elena Mendoza',
-      scopedAgents: [INITIAL_AGENTS_STATE['agt-2']],
-      operationalAlerts: INITIAL_ALERTS,
+    // Filtrar solo a un agente sin alertas activas ('exec-test-2')
+    const onlyExec2 = buildUnifiedCriticalAlerts({
+      scopeLabel: 'Ejecutivo Prueba 2',
+      scopedAgents: [TEST_AGENTS_STATE['exec-test-2']],
+      operationalAlerts: TEST_ALERTS,
       gpsFraudAlerts: fraudAlerts,
       canSeeFraudAlerts: true,
     });
     assert.equal(
-      onlyElena.items.every((i) => i.executiveId === 'agt-2'),
+      onlyExec2.items.every((i) => i.executiveId === 'exec-test-2'),
       true
     );
   });

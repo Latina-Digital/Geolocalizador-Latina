@@ -33,6 +33,8 @@ export type ActivityType =
   | 'VENTA'
   | 'COTIZACION_PROFORMA'
   | 'COBRANZA'
+  | 'CAPACITACION'
+  | 'NEGOCIACION'
   | 'VISITA'
   | 'VISITA_TECNICA'
   | 'POSTVENTA'
@@ -40,7 +42,13 @@ export type ActivityType =
   | 'OTRO';
 export type PaymentMethod = 'EFECTIVO' | 'TRANSFERENCIA' | 'CHEQUE' | 'CREDITO';
 
-export type RouteActivityKind = 'VENTA' | 'COBRANZA' | 'VISITA';
+export type RouteActivityKind =
+  | 'VENTA'
+  | 'COTIZACION_PROFORMA'
+  | 'COBRANZA'
+  | 'CAPACITACION'
+  | 'NEGOCIACION'
+  | 'VISITA';
 
 export interface VisitSaleRecord {
   monto: number;
@@ -58,6 +66,11 @@ export interface VisitCollectionRecord {
   receiptNumber?: string;
   registeredAtLabel?: string;
   registeredDateIso?: string;
+  invoiceId?: string;
+  invoiceNumber?: string;
+  invoiceOriginalAmountUsd?: number;
+  invoicePreviousBalanceUsd?: number;
+  invoiceNewBalanceUsd?: number;
 }
 
 export interface VisitCommentRecord {

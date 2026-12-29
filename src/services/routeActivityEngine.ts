@@ -19,10 +19,311 @@ import type {
   VisitCommentRecord,
   VisitSaleRecord,
 } from '../types';
-import type { CollectionPaymentMethod } from './commercialIntelligenceEngine';
+import type {
+  CollectionManagementStatus,
+  CollectionPaymentMethod,
+  ReceivableInvoiceRecord,
+  RegisterInvoiceFollowUpParams,
+} from './commercialIntelligenceEngine';
 import type { CollectionReceiptPayload } from './collectionReceiptPdfEngine';
 
-export const ROUTE_ACTIVITY_ORDER: RouteActivityKind[] = ['VENTA', 'COBRANZA', 'VISITA'];
+export const ROUTE_ACTIVITY_ORDER: RouteActivityKind[] = [
+  'VENTA',
+  'COTIZACION_PROFORMA',
+  'COBRANZA',
+  'CAPACITACION',
+  'NEGOCIACION',
+  'VISITA',
+];
+
+export interface ExecutiveVisitActivityOption {
+  id: RouteActivityKind;
+  label: string;
+}
+
+export const EXECUTIVE_VISIT_ACTIVITY_OPTIONS: ExecutiveVisitActivityOption[] = [
+  { id: 'VENTA', label: 'Venta/Pedido' },
+  { id: 'COTIZACION_PROFORMA', label: 'Cotización/Proforma' },
+  { id: 'COBRANZA', label: 'Cobranza' },
+  { id: 'CAPACITACION', label: 'Capacitación' },
+  { id: 'NEGOCIACION', label: 'Negociación' },
+];
+
+export const EXECUTIVE_VISIT_ACTIVITY_IDS: RouteActivityKind[] =
+  EXECUTIVE_VISIT_ACTIVITY_OPTIONS.map((o) => o.id);
+
+export function resolvePrimaryActivityType(
+  actividades: RouteActivityKind[]
+): ActivityType {
+  const ordered = ROUTE_ACTIVITY_ORDER.filter((k) => actividades.includes(k));
+  return ordered[0] || 'VENTA';
+}
+
+export function extractExecutiveInitialActivities(
+  visit?: Partial<ClientVisit> | null
+): RouteActivityKind[] {
+  const raw = getVisitActivitiesList(visit).filter((k) =>
+    EXECUTIVE_VISIT_ACTIVITY_IDS.includes(k)
+  );
+  return raw.length > 0 ? raw : ['VENTA'];
+}
+
+export interface EligibleVisitInvoicesResult {
+  matchingClientInvoices: ReceivableInvoiceRecord[];
+  otherPendingInvoices: ReceivableInvoiceRecord[];
+  allPendingInvoices: ReceivableInvoiceRecord[];
+}
+
+function normalizeMatchText(value?: string | null): string {
+  return (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Filtra y ordena las facturas con saldo pendiente disponibles para cobro en una visita,
+ * priorizando primero las facturas del cliente actual (por RUC o nombre/razón social)
+ * y luego el resto de facturas pendientes de la cartera del ejecutivo.
+ */
+export function findEligibleInvoicesForVisit(
+  invoices: ReceivableInvoiceRecord[],
+  params: {
+    executiveId?: string;
+    clientRuc?: string;
+    clientName?: string;
+    companyName?: string;
+  }
+): EligibleVisitInvoicesResult {
+  const pending = (invoices || [])
+    .filter((inv) => Number(inv.pendingBalanceUsd) > 0.01)
+    .sort((a, b) => a.daysToMaturity - b.daysToMaturity);
+
+  const cleanRuc = (params.clientRuc || '').trim();
+  const normClientName = normalizeMatchText(params.clientName);
+  const normCompanyName = normalizeMatchText(params.companyName);
+
+  const matchingClientInvoices: ReceivableInvoiceRecord[] = [];
+  const otherExecutiveInvoices: ReceivableInvoiceRecord[] = [];
+  const otherGlobalInvoices: ReceivableInvoiceRecord[] = [];
+
+  for (const inv of pending) {
+    const invRuc = (inv.clientRuc || '').trim();
+    const normInvName = normalizeMatchText(inv.clientName);
+
+    const rucMatches = Boolean(cleanRuc && invRuc && cleanRuc === invRuc);
+    const nameMatches = Boolean(
+      (normClientName.length >= 4 &&
+        (normInvName.includes(normClientName) || normClientName.includes(normInvName))) ||
+        (normCompanyName.length >= 4 &&
+          (normInvName.includes(normCompanyName) || normCompanyName.includes(normInvName)))
+    );
+
+    if (rucMatches || nameMatches) {
+      matchingClientInvoices.push(inv);
+    } else if (!params.executiveId || inv.executiveId === params.executiveId) {
+      otherExecutiveInvoices.push(inv);
+    } else {
+      otherGlobalInvoices.push(inv);
+    }
+  }
+
+  const otherPendingInvoices =
+    otherExecutiveInvoices.length > 0 ? otherExecutiveInvoices : otherGlobalInvoices;
+
+  return {
+    matchingClientInvoices,
+    otherPendingInvoices,
+    allPendingInvoices: [...matchingClientInvoices, ...otherPendingInvoices],
+  };
+}
+
+export interface InvoiceCollectionPreview {
+  paidAmountUsd: number;
+  previousBalanceUsd: number;
+  newBalanceUsd: number;
+  isFullSettlement: boolean;
+  exceedsBalance: boolean;
+  managementStatus: CollectionManagementStatus;
+}
+
+export function computeInvoiceCollectionPreview(
+  invoice: ReceivableInvoiceRecord,
+  paidAmountInput: string | number
+): InvoiceCollectionPreview {
+  const parsed =
+    typeof paidAmountInput === 'number'
+      ? paidAmountInput
+      : Number.parseFloat(paidAmountInput || '0');
+  const paidAmountUsd = Number.isFinite(parsed) && parsed > 0 ? Number(parsed.toFixed(2)) : 0;
+  const previousBalanceUsd = Math.max(0, Number(invoice.pendingBalanceUsd) || 0);
+  const newBalanceUsd = Math.max(0, Number((previousBalanceUsd - paidAmountUsd).toFixed(2)));
+  const isFullSettlement = paidAmountUsd > 0 && newBalanceUsd <= 0.01;
+  const exceedsBalance = paidAmountUsd > previousBalanceUsd + 0.01;
+
+  return {
+    paidAmountUsd,
+    previousBalanceUsd,
+    newBalanceUsd,
+    isFullSettlement,
+    exceedsBalance,
+    managementStatus: isFullSettlement ? 'Cobro Total / Cancelado' : 'Pago Parcial / Abono',
+  };
+}
+
+export function buildInvoiceFollowUpFromVisitCollection(params: {
+  invoice: ReceivableInvoiceRecord;
+  paidAmountUsd: number;
+  paymentMethod?: PaymentMethod;
+  receiptNumber?: string;
+  officialReceiptCode?: string;
+  notes?: string;
+  clientAddress?: string;
+  now?: Date;
+}): RegisterInvoiceFollowUpParams {
+  const {
+    invoice,
+    paidAmountUsd,
+    paymentMethod,
+    receiptNumber,
+    officialReceiptCode,
+    notes,
+    clientAddress,
+    now = new Date(),
+  } = params;
+  const preview = computeInvoiceCollectionPreview(invoice, paidAmountUsd);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const timeStr = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+  return {
+    invoiceId: invoice.id,
+    status: preview.managementStatus,
+    promiseDate: todayIso,
+    reminderTime: timeStr,
+    receiptNumber: (receiptNumber || '').trim() || invoice.invoiceNumber,
+    committedOrPaidAmountUsd: preview.paidAmountUsd,
+    notes:
+      (notes || '').trim() ||
+      `Cobro registrado durante visita en campo (${invoice.invoiceNumber}).`,
+    paymentMethod: mapPaymentMethodToCollectionMethod(paymentMethod),
+    isActualPayment: true,
+    officialReceiptCode: (officialReceiptCode || '').trim() || undefined,
+    clientCode: invoice.clientRuc,
+    clientAddress: clientAddress || undefined,
+  };
+}
+
+export function buildProductionVisitFinancialFields(params: {
+  actividades: RouteActivityKind[];
+  amountInput: string;
+  collectionAmountInput?: string;
+  docNumber: string;
+  paymentMethod: PaymentMethod;
+  notes: string;
+  phone?: string;
+  selectedInvoice?: ReceivableInvoiceRecord | null;
+  now?: Date;
+}): {
+  activityType: ActivityType;
+  actividades: RouteActivityKind[];
+  orderAmount?: number;
+  collectedAmount?: number;
+  venta?: VisitSaleRecord;
+  cobranza?: VisitCollectionRecord;
+  paymentMethod?: PaymentMethod;
+  resolvedDocNumber: string;
+} {
+  const {
+    actividades,
+    amountInput,
+    collectionAmountInput,
+    docNumber,
+    paymentMethod,
+    notes,
+    phone,
+    selectedInvoice,
+    now = new Date(),
+  } = params;
+  const ordered = ROUTE_ACTIVITY_ORDER.filter((k) => actividades.includes(k));
+  const hasSaleOrQuote =
+    ordered.includes('VENTA') || ordered.includes('COTIZACION_PROFORMA');
+  const hasCobranza = ordered.includes('COBRANZA');
+  const hasNegotiation = ordered.includes('NEGOCIACION');
+  const primaryAmount = Math.max(0, Number.parseFloat(amountInput) || 0);
+  const separateCollectionAmount = Math.max(
+    0,
+    Number.parseFloat(collectionAmountInput ?? '') || 0
+  );
+
+  let orderAmount: number | undefined;
+  let collectedAmount: number | undefined;
+  let venta: VisitSaleRecord | undefined;
+  let cobranza: VisitCollectionRecord | undefined;
+
+  if (hasSaleOrQuote && hasCobranza) {
+    orderAmount = primaryAmount > 0 ? Number(primaryAmount.toFixed(2)) : undefined;
+    collectedAmount =
+      separateCollectionAmount > 0
+        ? Number(separateCollectionAmount.toFixed(2))
+        : undefined;
+  } else if (hasCobranza) {
+    collectedAmount = primaryAmount > 0 ? Number(primaryAmount.toFixed(2)) : undefined;
+  } else if (hasSaleOrQuote || hasNegotiation) {
+    orderAmount = primaryAmount > 0 ? Number(primaryAmount.toFixed(2)) : undefined;
+  }
+
+  if (ordered.includes('VENTA') && orderAmount && orderAmount > 0) {
+    venta = {
+      monto: orderAmount,
+      numeroPedido: docNumber.trim() || undefined,
+      modalidadVenta: paymentMethod,
+      observaciones: notes.trim() || undefined,
+    };
+  }
+
+  if (hasCobranza && collectedAmount && collectedAmount > 0) {
+    const preview = selectedInvoice
+      ? computeInvoiceCollectionPreview(selectedInvoice, collectedAmount)
+      : null;
+
+    cobranza = {
+      montoCobrado: collectedAmount,
+      numeroRecibo: docNumber.trim() || selectedInvoice?.invoiceNumber || undefined,
+      metodoPago: paymentMethod,
+      observaciones: notes.trim() || undefined,
+      whatsappPhone: phone?.trim() || undefined,
+      registeredAtLabel: formatEcuadorDateTimeLabel(now),
+      registeredDateIso: now.toISOString().slice(0, 10),
+      invoiceId: selectedInvoice?.id,
+      invoiceNumber: selectedInvoice?.invoiceNumber,
+      invoiceOriginalAmountUsd: selectedInvoice?.originalAmountUsd,
+      invoicePreviousBalanceUsd: preview?.previousBalanceUsd,
+      invoiceNewBalanceUsd: preview?.newBalanceUsd,
+    };
+  }
+
+  const hasFinancialActivity = hasSaleOrQuote || hasCobranza || hasNegotiation;
+  const resolvedDocNumber =
+    hasCobranza && selectedInvoice
+      ? hasSaleOrQuote && docNumber.trim() && docNumber.trim() !== selectedInvoice.invoiceNumber
+        ? `${docNumber.trim()} · ${selectedInvoice.invoiceNumber}`
+        : selectedInvoice.invoiceNumber
+      : docNumber.trim();
+
+  return {
+    activityType: resolvePrimaryActivityType(ordered),
+    actividades: ordered,
+    orderAmount,
+    collectedAmount,
+    venta,
+    cobranza,
+    paymentMethod: hasFinancialActivity ? paymentMethod : undefined,
+    resolvedDocNumber,
+  };
+}
 
 export interface VentaFormState {
   monto: string;
@@ -37,6 +338,7 @@ export interface CobranzaFormState {
   metodoPago: PaymentMethod;
   observaciones: string;
   whatsappPhone: string;
+  selectedInvoiceId?: string;
 }
 
 export interface VisitaFormState {
@@ -161,8 +463,17 @@ export function getVisitActivitiesList(visit?: Partial<ClientVisit> | null): Rou
   if (visit.venta || visit.activityType === 'VENTA') {
     inferred.push('VENTA');
   }
+  if (visit.activityType === 'COTIZACION_PROFORMA') {
+    inferred.push('COTIZACION_PROFORMA');
+  }
   if (visit.cobranza || visit.activityType === 'COBRANZA') {
     inferred.push('COBRANZA');
+  }
+  if (visit.activityType === 'CAPACITACION') {
+    inferred.push('CAPACITACION');
+  }
+  if (visit.activityType === 'NEGOCIACION') {
+    inferred.push('NEGOCIACION');
   }
   if (
     visit.visita ||
@@ -181,8 +492,14 @@ export function getRouteActivityDisplayName(kind: RouteActivityKind): string {
   switch (kind) {
     case 'VENTA':
       return 'Venta';
+    case 'COTIZACION_PROFORMA':
+      return 'Cotización/Proforma';
     case 'COBRANZA':
       return 'Cobranza';
+    case 'CAPACITACION':
+      return 'Capacitación';
+    case 'NEGOCIACION':
+      return 'Negociación';
     case 'VISITA':
       return 'Visita';
   }
@@ -190,7 +507,7 @@ export function getRouteActivityDisplayName(kind: RouteActivityKind): string {
 
 /**
  * Devuelve la etiqueta legible combinada de todas las actividades realizadas
- * (ej. "Venta + Cobranza", "Venta + Visita", "Visita", etc.) con compatibilidad hacia atrás.
+ * (ej. "Venta + Cobranza", "Venta + Capacitación", "Visita", etc.) con compatibilidad hacia atrás.
  */
 export function formatVisitActivitiesLabel(visit?: Partial<ClientVisit> | null): string {
   if (!visit) return 'Gestión Comercial';
@@ -210,7 +527,11 @@ export function formatVisitActivitiesLabel(visit?: Partial<ClientVisit> | null):
     case 'VISITA':
       return 'Visita';
     case 'COTIZACION_PROFORMA':
-      return 'Cotización / Proforma';
+      return 'Cotización/Proforma';
+    case 'CAPACITACION':
+      return 'Capacitación';
+    case 'NEGOCIACION':
+      return 'Negociación';
     case 'VISITA_TECNICA':
       return 'Visita Técnica';
     case 'POSTVENTA':
@@ -231,7 +552,22 @@ export function formatVisitPinLabel(visit?: Partial<ClientVisit> | null): string
     const ordered = ROUTE_ACTIVITY_ORDER.filter((k) => visit.actividades!.includes(k));
     if (ordered.length > 0) {
       return ordered
-        .map((k) => (k === 'VENTA' ? 'VENTA' : k === 'COBRANZA' ? 'COBRANZA' : 'VISITA'))
+        .map((k) => {
+          switch (k) {
+            case 'VENTA':
+              return 'VENTA';
+            case 'COTIZACION_PROFORMA':
+              return 'COTIZACIÓN';
+            case 'COBRANZA':
+              return 'COBRANZA';
+            case 'CAPACITACION':
+              return 'CAPACITACIÓN';
+            case 'NEGOCIACION':
+              return 'NEGOCIACIÓN';
+            case 'VISITA':
+              return 'VISITA';
+          }
+        })
         .join(' + ');
     }
   }
@@ -245,6 +581,10 @@ export function formatVisitPinLabel(visit?: Partial<ClientVisit> | null): string
       return 'VISITA';
     case 'COTIZACION_PROFORMA':
       return 'COTIZACIÓN';
+    case 'CAPACITACION':
+      return 'CAPACITACIÓN';
+    case 'NEGOCIACION':
+      return 'NEGOCIACIÓN';
     case 'POSTVENTA':
       return 'POSTVENTA';
     default:
@@ -307,6 +647,24 @@ export function buildCollectionReceiptPayloadFromVisit(params: {
     cobranza.registeredAtLabel || formatEcuadorDateTimeLabel(now);
 
   const referenceDoc = (cobranza.numeroRecibo || '').trim() || receiptNumber;
+  const invoiceDoc = (cobranza.invoiceNumber || '').trim() || referenceDoc;
+  const originalAmountUsd =
+    cobranza.invoiceOriginalAmountUsd !== undefined
+      ? cobranza.invoiceOriginalAmountUsd
+      : paidAmount;
+  const newPendingBalanceUsd =
+    cobranza.invoiceNewBalanceUsd !== undefined ? cobranza.invoiceNewBalanceUsd : 0;
+  const previousAppliedCreditsUsd =
+    cobranza.invoiceOriginalAmountUsd !== undefined &&
+    cobranza.invoicePreviousBalanceUsd !== undefined
+      ? Math.max(
+          0,
+          Number(
+            (cobranza.invoiceOriginalAmountUsd - cobranza.invoicePreviousBalanceUsd).toFixed(2)
+          )
+        )
+      : 0;
+  const isPartialPayment = newPendingBalanceUsd > 0.01;
 
   return {
     receiptNumber,
@@ -317,20 +675,21 @@ export function buildCollectionReceiptPayloadFromVisit(params: {
     clientCode: (clientRucOverride || visit.clientRuc || '').trim() || undefined,
     clientAddress: visit.reverseGeocodedAddress || visit.address,
     executiveName: executiveName || 'Ejecutivo Comercial Industrial Latina',
-    managementStatus:
-      mapPaymentMethodToCollectionMethod(cobranza.metodoPago) === 'TRANSFERENCIA'
-        ? 'Pago Total / Transferencia'
-        : 'Cobro Total / Cancelado',
-    invoiceNumber: referenceDoc,
-    originalAmountUsd: paidAmount,
-    previousAppliedCreditsUsd: 0,
+    managementStatus: isPartialPayment
+      ? 'Pago Parcial / Abono'
+      : mapPaymentMethodToCollectionMethod(cobranza.metodoPago) === 'TRANSFERENCIA'
+      ? 'Pago Total / Transferencia'
+      : 'Cobro Total / Cancelado',
+    invoiceNumber: invoiceDoc,
+    originalAmountUsd,
+    previousAppliedCreditsUsd,
     paidAmountUsd: paidAmount,
-    newPendingBalanceUsd: 0,
+    newPendingBalanceUsd,
     paymentMethod: mapPaymentMethodToCollectionMethod(cobranza.metodoPago),
     referenceOrReceiptNumber: referenceDoc,
     observations:
       (cobranza.observaciones || '').trim() ||
-      `Cobro registrado en ruta para ${visit.name}.`,
+      `Cobro registrado en ruta para ${visit.name} (${invoiceDoc}).`,
   };
 }
 
@@ -353,6 +712,7 @@ export function buildRouteActivitySubmission(params: {
   travelMinutesFromPrevious: number;
   executiveName: string;
   correlativeReceiptNumber?: string;
+  selectedInvoice?: ReceivableInvoiceRecord | null;
   now?: Date;
 }): {
   updatePayload: RouteActivityUpdatePayload;
@@ -372,6 +732,7 @@ export function buildRouteActivitySubmission(params: {
     travelMinutesFromPrevious,
     executiveName,
     correlativeReceiptNumber,
+    selectedInvoice,
     now = new Date(),
   } = params;
 
@@ -391,10 +752,15 @@ export function buildRouteActivitySubmission(params: {
 
   const registeredDateIso = now.toISOString().slice(0, 10);
   const registeredAtLabel = formatEcuadorDateTimeLabel(now);
+  const parsedCollected = Number((Number.parseFloat(cobranza.montoCobrado) || 0).toFixed(2));
+  const invoicePreview =
+    hasCobranza && selectedInvoice
+      ? computeInvoiceCollectionPreview(selectedInvoice, parsedCollected)
+      : null;
 
   const cobranzaRecord: VisitCollectionRecord | undefined = hasCobranza
     ? {
-        montoCobrado: Number((Number.parseFloat(cobranza.montoCobrado) || 0).toFixed(2)),
+        montoCobrado: parsedCollected,
         numeroRecibo: cobranza.numeroRecibo.trim() || correlativeReceiptNumber || undefined,
         metodoPago: cobranza.metodoPago || 'TRANSFERENCIA',
         observaciones: cobranza.observaciones.trim() || undefined,
@@ -402,6 +768,11 @@ export function buildRouteActivitySubmission(params: {
         receiptNumber: correlativeReceiptNumber || cobranza.numeroRecibo.trim() || undefined,
         registeredAtLabel,
         registeredDateIso,
+        invoiceId: selectedInvoice?.id,
+        invoiceNumber: selectedInvoice?.invoiceNumber,
+        invoiceOriginalAmountUsd: selectedInvoice?.originalAmountUsd,
+        invoicePreviousBalanceUsd: invoicePreview?.previousBalanceUsd,
+        invoiceNewBalanceUsd: invoicePreview?.newBalanceUsd,
       }
     : undefined;
 

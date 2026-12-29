@@ -146,12 +146,13 @@ test('PWA static assets exist, fake APK is deleted, and manifest.json meets Andr
   assert.equal(manifest.background_color, '#F8FAFC');
   assert.equal(manifest.theme_color, '#0F172A');
 
-  const icon192 = manifest.icons.find((i: any) => i.sizes === '192x192');
-  const icon512 = manifest.icons.find((i: any) => i.sizes === '512x512');
-  assert.ok(icon192, 'Must declare 192x192 PNG icon');
-  assert.ok(icon512, 'Must declare 512x512 PNG icon');
+  const icon192 = manifest.icons.find((i: any) => i.sizes === '192x192' && i.purpose === 'any');
+  const icon512 = manifest.icons.find((i: any) => i.sizes === '512x512' && i.purpose === 'any');
+  const iconMaskable = manifest.icons.find((i: any) => i.sizes === '512x512' && i.purpose === 'maskable');
+  assert.ok(icon192, 'Must declare 192x192 PNG icon with purpose any');
+  assert.ok(icon512, 'Must declare 512x512 PNG icon with purpose any');
+  assert.ok(iconMaskable, 'Must declare separate 512x512 maskable PNG icon');
   assert.equal(icon192.type, 'image/png');
   assert.equal(icon512.type, 'image/png');
-  assert.equal(icon192.purpose, 'any maskable');
-  assert.equal(icon512.purpose, 'any maskable');
+  assert.equal(iconMaskable.type, 'image/png');
 });

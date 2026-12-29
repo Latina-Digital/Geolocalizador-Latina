@@ -66,6 +66,8 @@ import {
 import { ModalShell, SlideOverDrawer } from './ui/OverlayPrimitives';
 import { ReceivablesCollectionsView } from './ReceivablesCollectionsView';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
+import { OFFICIAL_CLIENT_TYPES } from '../services/clientCatalogEngine';
+import { CreateRealClientInput } from '../services/realtimeSyncEngine';
 
 interface CommercialPortfolioAnalysisViewProps {
   clients: ClientPortfolioRecord[];
@@ -90,6 +92,12 @@ interface CommercialPortfolioAnalysisViewProps {
     | void;
   onUpdateClientPhone?: (clientId: string, newFormattedPhone: string) => void;
   onOpenRegisterVisitModal?: () => void;
+  onCreateClient?: (
+    input: Omit<
+      CreateRealClientInput,
+      'supervisorId' | 'supervisorName' | 'executiveId' | 'executiveName'
+    >
+  ) => ClientPortfolioRecord;
   externalOpenIntelligenceRequest?: {
     tab: 'INACTIVOS_FUGA' | 'EXPANSION_SUBGRUPO';
     token: number;
@@ -109,6 +117,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
   onRegisterInvoiceFollowUp,
   onUpdateClientPhone,
   onOpenRegisterVisitModal,
+  onCreateClient,
   externalOpenIntelligenceRequest,
 }) => {
   const { activePermissions } = useGeoLatinaSystem();
@@ -121,6 +130,17 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     'INACTIVOS_FUGA'
   );
   const [isInvoicesModalOpen, setIsInvoicesModalOpen] = useState(false);
+  const [isCreateClientModalOpen, setIsCreateClientModalOpen] = useState(false);
+  const [newClientName, setNewClientName] = useState('');
+  const [newClientRazon, setNewClientRazon] = useState('');
+  const [newClientRuc, setNewClientRuc] = useState('');
+  const [newClientType, setNewClientType] = useState<string>(OFFICIAL_CLIENT_TYPES[0].label);
+  const [newClientContact, setNewClientContact] = useState('');
+  const [newClientPhone, setNewClientPhone] = useState('');
+  const [newClientAddress, setNewClientAddress] = useState('');
+  const [newClientCity, setNewClientCity] = useState('Guayaquil');
+  const [newClientCreditUsd, setNewClientCreditUsd] = useState('');
+  const [createClientError, setCreateClientError] = useState<string | null>(null);
 
   // Abrir directamente Inteligencia Comercial en la pestaña solicitada desde el Hub de Control Vital (solo una vez por token)
   const lastHandledIntelTokenRef = useRef<number>(0);
@@ -300,7 +320,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
       productLine: item.productLine,
       subgrupo: item.subgrupo,
       priority: 'ALTA',
-      commercialPitch: `Reactivación prioritaria en Subgrupo "${item.subgrupo}": lleva ${item.daysWithoutPurchase} días sin facturar (Último precio: $${item.lastUnitPriceSoldUsd.toFixed(2)} el ${item.lastSaleFormattedDate}). Solía comprar ${item.avgMonthlyQtySold} ${item.unitLabel}/mes.`,
+      commercialPitch: `Reactivación prioritaria en Subgrupo "${item.subgrupo}": lleva ${item.daysWithoutPurchase} días sin facturar (Último precio: $${(Number(item.lastUnitPriceSoldUsd) || 0).toFixed(2)} el ${item.lastSaleFormattedDate || 'sin fecha'}). Solía comprar ${item.avgMonthlyQtySold ?? 0} ${item.unitLabel || 'u.'}/mes.`,
       suggestedGoalQty: item.avgMonthlyQtySold,
       unitLabel: item.unitLabel,
       estimatedMonthlyExtraUsd: item.valueAtRiskUsd,
@@ -350,16 +370,262 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
     setIsIntelligenceModalOpen(true);
   };
 
+  const handleOpenCreateClientModal = () => {
+    setCreateClientError(null);
+    setNewClientName('');
+    setNewClientRazon('');
+    setNewClientRuc('');
+    setNewClientType(OFFICIAL_CLIENT_TYPES[0].label);
+    setNewClientContact('');
+    setNewClientPhone('');
+    setNewClientAddress('');
+    setNewClientCity('Guayaquil');
+    setNewClientCreditUsd('');
+    setIsCreateClientModalOpen(true);
+  };
+
+  const handleSubmitCreateClient = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreateClient) return;
+    const trimmedName = newClientName.trim();
+    const trimmedRuc = newClientRuc.trim();
+    const trimmedAddress = newClientAddress.trim();
+    if (!trimmedName || !trimmedRuc || !trimmedAddress) {
+      setCreateClientError('Complete nombre comercial, RUC/Cédula y dirección del cliente.');
+      return;
+    }
+    const created = onCreateClient({
+      nombreComercial: trimmedName,
+      razonSocial: newClientRazon.trim() || trimmedName,
+      ruc: trimmedRuc,
+      tipoCliente: newClientType,
+      contactoNombre: newClientContact.trim(),
+      contactoTelefono: newClientPhone.trim(),
+      direccion: trimmedAddress,
+      ciudad: newClientCity.trim() || 'Guayaquil',
+      cupoCreditoUsd: Number(newClientCreditUsd) || 0,
+    });
+    onSelectClient(created.id);
+    setIsCreateClientModalOpen(false);
+  };
+
+  const createClientModalNode = (
+    <ModalShell
+      isOpen={isCreateClientModalOpen}
+      onClose={() => setIsCreateClientModalOpen(false)}
+      title="Registrar nuevo cliente"
+      subtitle="Se guarda y sincroniza en tiempo real con todos los dispositivos conectados"
+      icon={<Building2 className="w-5 h-5 text-amber-500" />}
+      maxWidthClass="max-w-xl"
+      testId="create-client-modal"
+    >
+      <form onSubmit={handleSubmitCreateClient} className="space-y-4">
+        {createClientError && (
+          <div className="rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50 dark:bg-red-950/30 px-3.5 py-2.5 text-xs font-semibold text-red-700 dark:text-red-300">
+            {createClientError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Nombre comercial *
+            </label>
+            <input
+              type="text"
+              required
+              data-testid="new-client-name-input"
+              value={newClientName}
+              onChange={(e) => setNewClientName(e.target.value)}
+              placeholder="Ej. Ferretería El Constructor"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              RUC / Cédula *
+            </label>
+            <input
+              type="text"
+              required
+              data-testid="new-client-ruc-input"
+              value={newClientRuc}
+              onChange={(e) => setNewClientRuc(e.target.value)}
+              placeholder="Ej. 0991234567001"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm font-mono text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Tipo de cliente *
+            </label>
+            <select
+              data-testid="new-client-type-select"
+              value={newClientType}
+              onChange={(e) => setNewClientType(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            >
+              {OFFICIAL_CLIENT_TYPES.map((typeOption) => (
+                <option key={typeOption.code} value={typeOption.label}>
+                  {typeOption.code} — {typeOption.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Razón social
+            </label>
+            <input
+              type="text"
+              data-testid="new-client-razon-input"
+              value={newClientRazon}
+              onChange={(e) => setNewClientRazon(e.target.value)}
+              placeholder="Opcional"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            Dirección *
+          </label>
+          <input
+            type="text"
+            required
+            data-testid="new-client-address-input"
+            value={newClientAddress}
+            onChange={(e) => setNewClientAddress(e.target.value)}
+            placeholder="Calle principal, intersección y sector"
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Ciudad
+            </label>
+            <input
+              type="text"
+              data-testid="new-client-city-input"
+              value={newClientCity}
+              onChange={(e) => setNewClientCity(e.target.value)}
+              placeholder="Guayaquil"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Contacto
+            </label>
+            <input
+              type="text"
+              data-testid="new-client-contact-input"
+              value={newClientContact}
+              onChange={(e) => setNewClientContact(e.target.value)}
+              placeholder="Nombre del contacto"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Teléfono / WhatsApp
+            </label>
+            <input
+              type="tel"
+              data-testid="new-client-phone-input"
+              value={newClientPhone}
+              onChange={(e) => setNewClientPhone(e.target.value)}
+              placeholder="099..."
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+            Cupo de crédito ($ USD)
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            data-testid="new-client-credit-input"
+            value={newClientCreditUsd}
+            onChange={(e) => setNewClientCreditUsd(e.target.value)}
+            placeholder="0.00"
+            className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-2 text-base sm:text-sm tabular-nums text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 geo-safe-bottom">
+          <button
+            type="button"
+            onClick={() => setIsCreateClientModalOpen(false)}
+            className="min-h-[44px] sm:min-h-0 px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            data-testid="submit-create-client-btn"
+            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-xs transition-colors cursor-pointer"
+          >
+            Guardar cliente
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+
   if (!activeClient) {
     return (
-      <div className="w-full flex-1 flex flex-col items-center justify-center p-10 text-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
-        <Building2 className="w-10 h-10 text-slate-300 dark:text-slate-600 mb-3" />
-        <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-          No existen clientes disponibles en el alcance seleccionado.
-        </p>
-        <p className="text-xs mt-1">
-          Ajusta el Filtro de Alcance ERP en la barra superior para consultar otra zona o ejecutivo.
-        </p>
+      <div
+        data-testid="clients-zero-state"
+        className="w-full flex-1 flex flex-col items-center justify-center p-8 sm:p-12 text-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400"
+      >
+        <div className="max-w-md w-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-7 shadow-xs space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 text-amber-600 dark:text-amber-400 mx-auto flex items-center justify-center">
+            <Building2 className="w-6 h-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">
+              Cartera de clientes lista desde cero
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Aún no hay clientes registrados. Crea tu primer cliente real o registra una visita en campo para comenzar a operar en tiempo real.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            {onCreateClient && (
+              <button
+                type="button"
+                data-testid="open-create-client-modal-btn"
+                onClick={handleOpenCreateClientModal}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              >
+                <Plus className="w-4 h-4 stroke-[2.5]" />
+                <span>Nuevo cliente</span>
+              </button>
+            )}
+            {onOpenRegisterVisitModal && activePermissions.registrarCerrarVisita && (
+              <button
+                type="button"
+                onClick={onOpenRegisterVisitModal}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <MapPin className="w-4 h-4" />
+                <span>Registrar visita</span>
+              </button>
+            )}
+          </div>
+        </div>
+        {createClientModalNode}
       </div>
     );
   }
@@ -473,6 +739,17 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
 
             {/* Acciones Principales del Hero */}
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+              {onCreateClient && (
+                <button
+                  type="button"
+                  data-testid="open-create-client-modal-btn"
+                  onClick={handleOpenCreateClientModal}
+                  className="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Nuevo Cliente</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="open-portfolio-drawer-btn"
@@ -819,7 +1096,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                       <span>{item.subgrupo}</span>
                       <span>·</span>
                       <span className="tabular-nums">
-                        Últ. ${item.lastUnitPriceSoldUsd.toFixed(2)}
+                        Últ. ${(Number(item.lastUnitPriceSoldUsd) || 0).toFixed(2)}
                       </span>
                     </div>
                   </div>
@@ -963,12 +1240,12 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
               value={clientSearch}
               onChange={(e) => setClientSearch(e.target.value)}
               placeholder="Buscar Razón Social, RUC, Código o Ciudad..."
-              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
+              className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl pl-9 pr-3 py-2 text-base sm:text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-amber-500"
             />
           </div>
 
           {/* Filtros de estado: Todos, Activos, Fuga, Cobro */}
-          <div className="grid grid-cols-4 gap-1.5 bg-slate-200/60 dark:bg-slate-800/80 p-1 rounded-xl">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-200/60 dark:bg-slate-800/80 p-1 rounded-xl">
             {(['TODOS', 'ACTIVO', 'EN_RIESGO_FUGA', 'SEGUIMIENTO_COBRO'] as const).map((st) => (
               <button
                 key={st}
@@ -1141,7 +1418,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                   onChange={(e) =>
                     setSubgrupoFilter12M(e.target.value as 'TODOS' | ProductSubgroup)
                   }
-                  className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer"
+                  className="max-w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-base sm:text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer"
                 >
                   <option value="TODOS">
                     Todos los Subgrupos ({ALL_PRODUCT_SUBGROUPS.length})
@@ -1187,7 +1464,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                     classicOpportunityAnalysis.all
                   )
                 }
-                className="flex-1 py-2 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[44px] py-2 rounded-xl bg-red-50 dark:bg-red-500/15 border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>PDF 12M</span>
@@ -1201,7 +1478,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                     rankedPurchases12M.totals
                   )
                 }
-                className="flex-1 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[44px] py-2 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>CSV</span>
@@ -1211,7 +1488,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
 
           {/* Tabla Cómoda y Espaciosa */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
-            <div className="w-full overflow-x-auto">
+            <div className="w-full overflow-x-auto geo-touch-scroll">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 dark:bg-slate-800/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -1273,7 +1550,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                         </td>
                         <td className="py-3 px-3 text-right whitespace-nowrap">
                           <div className="font-bold text-slate-900 dark:text-sky-300 tabular-nums">
-                            ${item.lastUnitPriceSoldUsd.toFixed(2)}{' '}
+                            ${(Number(item.lastUnitPriceSoldUsd) || 0).toFixed(2)}{' '}
                             <span className="text-slate-400 font-normal text-[11px]">
                               · {item.lastSaleFormattedDate}
                             </span>
@@ -1519,7 +1796,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                             Último Precio Vendido
                           </span>
                           <strong className="text-slate-900 dark:text-sky-300 tabular-nums">
-                            ${item.lastUnitPriceSoldUsd.toFixed(2)}
+                            ${(Number(item.lastUnitPriceSoldUsd) || 0).toFixed(2)}
                           </strong>
                         </div>
                         <div>
@@ -1527,7 +1804,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                             Promedio Habitual
                           </span>
                           <strong className="text-slate-900 dark:text-amber-300 tabular-nums">
-                            {item.avgMonthlyQtySold} {item.unitLabel}/mes
+                            {item.avgMonthlyQtySold ?? 0} {item.unitLabel || 'u.'}/mes
                           </strong>
                         </div>
                       </div>
@@ -1540,7 +1817,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                           </span>
                         ) : (
                           <span className="text-xs text-slate-500 dark:text-slate-400">
-                            Referencia de reactivación: ${item.lastUnitPriceSoldUsd.toFixed(2)} por unidad
+                            Referencia de reactivación: ${(Number(item.lastUnitPriceSoldUsd) || 0).toFixed(2)} por unidad
                           </span>
                         )}
 
@@ -1615,7 +1892,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                           </div>
                           <div className="flex items-center gap-2 shrink-0 text-[11px]">
                             <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-                              Últ. ${curr.lastUnitPriceSoldUsd.toFixed(2)} ({curr.lastSaleFormattedDate})
+                              Últ. ${(Number(curr.lastUnitPriceSoldUsd) || 0).toFixed(2)} ({curr.lastSaleFormattedDate})
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded-md font-semibold ${
@@ -1664,7 +1941,7 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
                                 <span>
                                   Precio ref.:{' '}
                                   <strong className="text-slate-800 dark:text-slate-100">
-                                    ${sug.referenceListPriceUsd.toFixed(2)}
+                                    ${(Number(sug.referenceListPriceUsd) || 0).toFixed(2)}
                                   </strong>
                                 </span>
                                 <span>·</span>
@@ -1742,6 +2019,8 @@ export const CommercialPortfolioAnalysisView: React.FC<CommercialPortfolioAnalys
           onUpdateClientPhone={onUpdateClientPhone}
         />
       </ModalShell>
+
+      {createClientModalNode}
     </div>
   );
 };

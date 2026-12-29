@@ -331,8 +331,14 @@ export async function enviarPorWhatsAppCloudAPI(
     };
   }
 
+  const isBrowser = typeof window !== 'undefined';
+  const normalizedRelativeEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const useLocalWhatsAppProxy =
+    isBrowser && !/^https?:\/\//i.test(endpoint) && normalizedRelativeEndpoint.startsWith('/api/');
   const targetUrl = /^https?:\/\//i.test(endpoint)
     ? endpoint
+    : useLocalWhatsAppProxy
+    ? normalizedRelativeEndpoint
     : buildApiUrl(cfg.baseUrl, endpoint);
 
   const message = buildWhatsAppReceiptMessage(datosRecibo, options?.contactName);
@@ -358,12 +364,17 @@ export async function enviarPorWhatsAppCloudAPI(
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
+  if (useLocalWhatsAppProxy && cfg.baseUrl?.trim()) {
+    headers['x-syspro-target-base'] = cfg.baseUrl.trim().replace(/\/+$/, '');
+  }
   if (cfg.apiKey?.trim()) {
+    const cleanKey = cfg.apiKey.trim();
+    headers['X-API-KEY'] = cleanKey;
     if (cfg.authHeaderType === 'Authorization-Bearer' || cfg.authHeaderType === 'Both') {
-      headers['Authorization'] = `Bearer ${cfg.apiKey.trim()}`;
+      headers['Authorization'] = `Bearer ${cleanKey}`;
     }
     if (cfg.authHeaderType === 'X-Latina-ApiKey' || cfg.authHeaderType === 'Both') {
-      headers['X-Latina-ApiKey'] = cfg.apiKey.trim();
+      headers['X-Latina-ApiKey'] = cleanKey;
     }
   }
 

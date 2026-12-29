@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Motor de Rastreo Continuo del Usuario Conectado (`LiveTrajectoryTracker`)
- * - Seguimiento continuo en tiempo real mediante `navigator.geolocation.watchPosition`
- *   con `{ enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }`.
+ * - Consume el Hub Único de Geolocalización (`SharedGeolocationHub`) en lugar de abrir su propio
+ *   `navigator.geolocation.watchPosition`, evitando doble consumo de GPS y puntos duplicados.
  * - Gestión de `navigator.wakeLock.request('screen')` con reintento automático en `visibilitychange`.
  * - Filtro inteligente de distancia mínima de 8 metros para evitar ruido GPS cuando está estacionado.
  * - Detección de paradas no registradas mayores a 5 minutos (`⏸️ Parada detectada: X min`).
@@ -13,6 +13,13 @@
  */
 
 import { ClientVisit, LatLngPoint } from '../types';
+import {
+  DEFAULT_MAX_GPS_ACCURACY_METERS,
+  SharedGeolocationHub,
+  SharedGeolocationSample,
+  sharedGeolocationHub,
+} from './sharedGeolocationHub';
+import { formatEcuadorLocalIso, formatEcuadorTimeHHMMSS } from '../utils/ecuadorTime';
 
 export const LIVE_TRAJECTORY_STORAGE_KEY = 'geolatina_live_trajectory';
 export const MIN_TRAJECTORY_STEP_METERS = 8;
@@ -33,10 +40,17 @@ export interface LiveTrajectoryNode {
   speedKmh: number;
   heading: number; // 0 - 360 grados
   accuracy: number; // metros
-  battery: number; // % real (0 - 100)
+  battery: number | null; // % real (0 - 100) o null si el dispositivo no lo expone (ej. iOS Safari)
+  isCharging?: boolean | null;
+  deviceType?: string | null;
+  tipoRed?: string | null;
+  detalleRed?: string | null;
+  cumulativeDistanceKm?: number;
   streetName: string;
   stoppedMinutes?: number;
+  isClientStop?: boolean;
   isUnregisteredStop?: boolean;
+  matchedVisitName?: string;
   isCheckpoint?: boolean;
 }
 
@@ -171,21 +185,10 @@ export function evaluateUnregisteredStopAtPoint(
 }
 
 /**
- * Formatea una fecha u hora en formato exacto `HH:mm:ss`.
+ * Formatea una fecha u hora en formato exacto `HH:mm:ss` en zona horaria de Ecuador (`America/Guayaquil`).
  */
 export function formatExactTimeHHMMSS(dateOrIso?: Date | string | number): string {
-  try {
-    const d = dateOrIso ? new Date(dateOrIso) : new Date();
-    if (Number.isNaN(d.getTime())) {
-      return '08:00:00';
-    }
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    const ss = String(d.getSeconds()).padStart(2, '0');
-    return `${hh}:${mm}:${ss}`;
-  } catch {
-    return '08:00:00';
-  }
+  return formatEcuadorTimeHHMMSS(dateOrIso ?? new Date(), '08:00:00');
 }
 
 /**
@@ -223,8 +226,8 @@ function saveTrajectoryToIndexedDB(
  * Carga desde `localStorage` (`geolatina_live_trajectory`) los nodos del trayecto diario por ejecutivo.
  */
 export function loadLiveTrajectoryFromStorage(userId: string): LiveTrajectoryNode[] {
-  if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
     const raw = window.localStorage.getItem(LIVE_TRAJECTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
@@ -235,7 +238,7 @@ export function loadLiveTrajectoryFromStorage(userId: string): LiveTrajectoryNod
       return parsed[userId];
     }
   } catch {
-    // Ignore parse error
+    // Ignore SecurityError or parse error
   }
   return [];
 }
@@ -248,8 +251,8 @@ export function saveLiveTrajectoryToStorage(
   userId: string,
   nodes: LiveTrajectoryNode[]
 ): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
   try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
     const raw = window.localStorage.getItem(LIVE_TRAJECTORY_STORAGE_KEY);
     let storeMap: Record<string, LiveTrajectoryNode[]> = {};
     if (raw) {
@@ -262,7 +265,7 @@ export function saveLiveTrajectoryToStorage(
     window.localStorage.setItem(LIVE_TRAJECTORY_STORAGE_KEY, JSON.stringify(storeMap));
     saveTrajectoryToIndexedDB(userId, storeMap[userId]);
   } catch {
-    // Ignore quota errors
+    // Ignore SecurityError or quota errors
   }
 }
 
@@ -317,13 +320,6 @@ export function computeTrajectoryVitalMetrics(
     }
   }
 
-  if (movingMinutes === 0 && nodes.length >= 2) {
-    movingMinutes = Math.max(15, Math.round((distanceMeters / 1000) * 2.2));
-  }
-  if (stoppedMinutes === 0 && nodes.length >= 2) {
-    stoppedMinutes = 18;
-  }
-
   return {
     totalDistanceKm: Number((distanceMeters / 1000).toFixed(2)),
     movingMinutes,
@@ -375,17 +371,37 @@ export function computeHudDetailedStatsDistribution(
   const safeNodes = Array.isArray(nodes) ? nodes : [];
   const totalNodes = safeNodes.length;
 
-  // 1. Estadísticas de Velocidad
+  // Cuando el usuario no tiene puntos GPS registrados para la fecha, devolver ceros reales (cero datos inventados)
+  if (totalNodes === 0) {
+    return {
+      averageSpeedKmh: 0,
+      movingAverageSpeedKmh: 0,
+      maxSpeedKmh: 0,
+      movingMinutes: 0,
+      stoppedMinutes: 0,
+      commercialVisitStoppedMinutes: 0,
+      unregisteredStoppedMinutes: 0,
+      movingPercentage: 0,
+      stoppedPercentage: 0,
+      averageGpsAccuracyMeters: 0,
+      bestGpsAccuracyMeters: 0,
+      gpsQualityLabel: 'MODERADA (>10m)',
+      motionDistributionSlices: [],
+      speedDistributionSlices: [],
+      gpsAccuracyDistributionSlices: [],
+    };
+  }
+
+  // 1. Estadísticas reales de Velocidad
   const speeds = safeNodes.map((n) => Math.max(0, Number(n.speedKmh) || 0));
   const movingSpeeds = speeds.filter((s) => s > 3);
 
-  const rawAvgSpeed =
-    totalNodes > 0 ? speeds.reduce((acc, s) => acc + s, 0) / totalNodes : 32.4;
+  const rawAvgSpeed = speeds.reduce((acc, s) => acc + s, 0) / totalNodes;
   const rawMovingAvgSpeed =
     movingSpeeds.length > 0
       ? movingSpeeds.reduce((acc, s) => acc + s, 0) / movingSpeeds.length
-      : Math.max(28.5, rawAvgSpeed);
-  const maxSpeed = speeds.length > 0 ? Math.max(...speeds) : 48;
+      : rawAvgSpeed;
+  const maxSpeed = speeds.length > 0 ? Math.max(...speeds) : 0;
 
   const averageSpeedKmh = Number(rawAvgSpeed.toFixed(1));
   const movingAverageSpeedKmh = Number(rawMovingAvgSpeed.toFixed(1));
@@ -402,13 +418,6 @@ export function computeHudDetailedStatsDistribution(
     else if (s <= 25) urbanTrafficCount++;
     else if (s <= 42) fluidAvenueCount++;
     else fastCorridorCount++;
-  }
-
-  if (totalNodes === 0) {
-    stationaryCount = 2;
-    urbanTrafficCount = 4;
-    fluidAvenueCount = 8;
-    fastCorridorCount = 3;
   }
 
   const speedTotal = Math.max(
@@ -465,58 +474,62 @@ export function computeHudDetailedStatsDistribution(
     },
   ].filter((s) => s.value > 0);
 
-  // 2. Tiempo Total en Movimiento vs. Tiempo Detenido
+  // 2. Tiempo Real en Movimiento vs. Tiempo Detenido
   const computedVital = computeTrajectoryVitalMetrics(safeNodes);
-  const movingMinutes = Math.max(1, movingMinutesInput ?? computedVital.movingMinutes);
+  const movingMinutes = Math.max(0, movingMinutesInput ?? computedVital.movingMinutes);
 
   const unregisteredStoppedMinutes = safeNodes.reduce(
     (acc, n) => acc + (n.isUnregisteredStop && n.stoppedMinutes ? n.stoppedMinutes : 0),
     0
   );
   const rawStoppedInput = Math.max(0, stoppedMinutesInput ?? computedVital.stoppedMinutes);
-  const commercialVisitStoppedMinutes = Math.max(
-    18,
-    rawStoppedInput > unregisteredStoppedMinutes
-      ? rawStoppedInput - unregisteredStoppedMinutes
-      : 24
-  );
+  const commercialVisitStoppedMinutes = Math.max(0, rawStoppedInput - unregisteredStoppedMinutes);
   const effectiveUnregisteredMin = unregisteredStoppedMinutes;
   const stoppedMinutes = commercialVisitStoppedMinutes + effectiveUnregisteredMin;
 
-  const totalTimeMinutes = Math.max(1, movingMinutes + stoppedMinutes);
-  const movingPercentage = Math.round((movingMinutes / totalTimeMinutes) * 100);
-  const stoppedPercentage = Math.max(0, 100 - movingPercentage);
+  const totalTimeMinutes = movingMinutes + stoppedMinutes;
+  const movingPercentage =
+    totalTimeMinutes > 0 ? Math.round((movingMinutes / totalTimeMinutes) * 100) : 0;
+  const stoppedPercentage = totalTimeMinutes > 0 ? Math.max(0, 100 - movingPercentage) : 0;
 
-  const visitStopPct = Math.max(
-    1,
-    Math.round((commercialVisitStoppedMinutes / totalTimeMinutes) * 100)
-  );
+  const visitStopPct =
+    totalTimeMinutes > 0 && commercialVisitStoppedMinutes > 0
+      ? Math.max(1, Math.round((commercialVisitStoppedMinutes / totalTimeMinutes) * 100))
+      : 0;
   const unregStopPct =
-    effectiveUnregisteredMin > 0
+    effectiveUnregisteredMin > 0 && totalTimeMinutes > 0
       ? Math.max(1, 100 - movingPercentage - visitStopPct)
       : 0;
 
   const motionDistributionSlices: HudCircularChartSlice[] = [
-    {
-      id: 'time-moving',
-      name: 'Tiempo en Movimiento Vial',
-      shortLabel: 'En Movimiento',
-      value: movingMinutes,
-      percentage: movingPercentage,
-      unit: 'min',
-      color: '#10B981', // Emerald
-      detail: `${movingMinutes} min desplazándose en ruta (${movingAverageSpeedKmh} km/h prom.)`,
-    },
-    {
-      id: 'time-visit-stop',
-      name: 'Detenido en Visita / Cliente',
-      shortLabel: 'Permanencia Clientes',
-      value: commercialVisitStoppedMinutes,
-      percentage: effectiveUnregisteredMin > 0 ? visitStopPct : stoppedPercentage,
-      unit: 'min',
-      color: '#38BDF8', // Sky
-      detail: `${commercialVisitStoppedMinutes} min en gestión comercial con clientes`,
-    },
+    ...(movingMinutes > 0
+      ? [
+          {
+            id: 'time-moving',
+            name: 'Tiempo en Movimiento Vial',
+            shortLabel: 'En Movimiento',
+            value: movingMinutes,
+            percentage: movingPercentage,
+            unit: 'min',
+            color: '#10B981', // Emerald
+            detail: `${movingMinutes} min desplazándose en ruta (${movingAverageSpeedKmh} km/h prom.)`,
+          },
+        ]
+      : []),
+    ...(commercialVisitStoppedMinutes > 0
+      ? [
+          {
+            id: 'time-visit-stop',
+            name: 'Detenido en Visita / Cliente',
+            shortLabel: 'Permanencia Clientes',
+            value: commercialVisitStoppedMinutes,
+            percentage: effectiveUnregisteredMin > 0 ? visitStopPct : stoppedPercentage,
+            unit: 'min',
+            color: '#38BDF8', // Sky
+            detail: `${commercialVisitStoppedMinutes} min en gestión comercial con clientes`,
+          },
+        ]
+      : []),
     ...(effectiveUnregisteredMin > 0
       ? [
           {
@@ -533,7 +546,7 @@ export function computeHudDetailedStatsDistribution(
       : []),
   ];
 
-  // 3. Precisión Promedio del GPS (metros)
+  // 3. Precisión Real Promedio del GPS (metros)
   const accuracies = safeNodes
     .map((n) => Number(n.accuracy))
     .filter((a) => Number.isFinite(a) && a > 0);
@@ -541,16 +554,16 @@ export function computeHudDetailedStatsDistribution(
   const avgAccuracyRaw =
     accuracies.length > 0
       ? accuracies.reduce((acc, a) => acc + a, 0) / accuracies.length
-      : 4.2;
-  const bestAccuracyRaw = accuracies.length > 0 ? Math.min(...accuracies) : 3.4;
+      : 0;
+  const bestAccuracyRaw = accuracies.length > 0 ? Math.min(...accuracies) : 0;
 
   const averageGpsAccuracyMeters = Number(avgAccuracyRaw.toFixed(1));
   const bestGpsAccuracyMeters = Number(bestAccuracyRaw.toFixed(1));
 
   const gpsQualityLabel: 'ÓPTIMA (≤5m)' | 'BUENA (≤10m)' | 'MODERADA (>10m)' =
-    averageGpsAccuracyMeters <= 5
+    averageGpsAccuracyMeters > 0 && averageGpsAccuracyMeters <= 5
       ? 'ÓPTIMA (≤5m)'
-      : averageGpsAccuracyMeters <= 10
+      : averageGpsAccuracyMeters > 0 && averageGpsAccuracyMeters <= 10
       ? 'BUENA (≤10m)'
       : 'MODERADA (>10m)';
 
@@ -562,12 +575,6 @@ export function computeHudDetailedStatsDistribution(
     if (acc <= 5.0) highPrecisionCount++;
     else if (acc <= 10.0) goodPrecisionCount++;
     else urbanDriftCount++;
-  }
-
-  if (accuracies.length === 0) {
-    highPrecisionCount = 12;
-    goodPrecisionCount = 3;
-    urbanDriftCount = 0;
   }
 
   const accTotal = Math.max(1, highPrecisionCount + goodPrecisionCount + urbanDriftCount);
@@ -624,3 +631,129 @@ export function computeHudDetailedStatsDistribution(
   };
 }
 
+export interface LiveTrajectoryHubSubscriptionOptions {
+  userId: string;
+  userName: string;
+  initialNodes?: LiveTrajectoryNode[];
+  minStepMeters?: number;
+  maxAccuracyMeters?: number;
+  persistToStorage?: boolean;
+  hub?: SharedGeolocationHub;
+  getBatteryLevel?: () => number | null;
+  getStreetLabel?: (lat: number, lng: number) => string;
+  onNode: (node: LiveTrajectoryNode, allNodes: LiveTrajectoryNode[]) => void;
+  onError?: (error: Pick<GeolocationPositionError, 'code' | 'message'>) => void;
+}
+
+/**
+ * Suscribe el motor de trazado continuo (`LiveTrajectoryTracker`) al Hub Único de GPS
+ * (`SharedGeolocationHub`), evitando abrir un `watchPosition` propio y deduplicando
+ * lecturas repetidas o con desplazamiento menor a `minStepMeters` (8 m por defecto).
+ */
+export function subscribeLiveTrajectoryFromHub(
+  options: LiveTrajectoryHubSubscriptionOptions
+): () => void {
+  const hub = options.hub ?? sharedGeolocationHub;
+  const minStepMeters = Math.max(1, options.minStepMeters ?? MIN_TRAJECTORY_STEP_METERS);
+  const maxAccuracyMeters = Math.max(
+    10,
+    options.maxAccuracyMeters ?? DEFAULT_MAX_GPS_ACCURACY_METERS
+  );
+  const shouldPersist = options.persistToStorage !== false;
+
+  const nodes: LiveTrajectoryNode[] = Array.isArray(options.initialNodes)
+    ? [...options.initialNodes]
+    : shouldPersist
+    ? loadLiveTrajectoryFromStorage(options.userId)
+    : [];
+
+  return hub.subscribe({
+    id: `LiveTrajectoryTracker:${options.userId}`,
+    maxAccuracyMeters,
+    onPosition: (sample: SharedGeolocationSample) => {
+      const prevNode = nodes.length > 0 ? nodes[nodes.length - 1] : null;
+
+      // Evitar duplicados exactos por timestamp + coordenadas
+      if (
+        prevNode &&
+        prevNode.epochMs === sample.timestampMs &&
+        Math.abs(prevNode.lat - sample.lat) < 0.000001 &&
+        Math.abs(prevNode.lng - sample.lng) < 0.000001
+      ) {
+        return;
+      }
+
+      const stepCheck = shouldRecordTrajectoryStep(
+        prevNode,
+        sample.lat,
+        sample.lng,
+        minStepMeters
+      );
+      if (!stepCheck.shouldRecord) {
+        return;
+      }
+
+      const elapsedSeconds = prevNode
+        ? Math.max(1, (sample.timestampMs - prevNode.epochMs) / 1000)
+        : 0;
+      const speedKmh = calculateNodeSpeedKmh(
+        sample.speedMps,
+        stepCheck.distanceMeters,
+        elapsedSeconds
+      );
+      const heading =
+        sample.heading !== null
+          ? Math.round((sample.heading + 360) % 360)
+          : prevNode
+          ? calculateBearingDegrees(prevNode.lat, prevNode.lng, sample.lat, sample.lng)
+          : 0;
+
+      const rawBattery = options.getBatteryLevel ? options.getBatteryLevel() : null;
+      const battery =
+        typeof rawBattery === 'number' && Number.isFinite(rawBattery)
+          ? Math.max(0, Math.min(100, Math.round(rawBattery)))
+          : null;
+
+      const prevCumulativeKm =
+        typeof prevNode?.cumulativeDistanceKm === 'number' &&
+        Number.isFinite(prevNode.cumulativeDistanceKm)
+          ? prevNode.cumulativeDistanceKm
+          : 0;
+      const nextCumulativeKm = Number(
+        (prevCumulativeKm + stepCheck.distanceMeters / 1000).toFixed(2)
+      );
+
+      const isoTimestamp = formatEcuadorLocalIso(sample.timestampMs);
+      const newNode: LiveTrajectoryNode = {
+        id: `traj-${options.userId}-${sample.timestampMs}-${nodes.length}`,
+        userId: options.userId,
+        userName: options.userName,
+        lat: Number(sample.lat.toFixed(6)),
+        lng: Number(sample.lng.toFixed(6)),
+        timestamp: formatExactTimeHHMMSS(sample.timestampMs),
+        isoTimestamp,
+        epochMs: sample.timestampMs,
+        speedKmh,
+        heading,
+        accuracy: Number(sample.accuracy.toFixed(1)),
+        battery,
+        cumulativeDistanceKm: nextCumulativeKm,
+        streetName: options.getStreetLabel
+          ? options.getStreetLabel(sample.lat, sample.lng)
+          : `GPS ${sample.lat.toFixed(5)}, ${sample.lng.toFixed(5)}`,
+      };
+
+      nodes.push(newNode);
+      if (nodes.length > 600) {
+        nodes.splice(0, nodes.length - 600);
+      }
+
+      if (shouldPersist) {
+        saveLiveTrajectoryToStorage(options.userId, nodes);
+      }
+
+      options.onNode(newNode, [...nodes]);
+    },
+    onError: options.onError,
+  });
+}

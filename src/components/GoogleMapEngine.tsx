@@ -29,6 +29,11 @@ import {
 } from '@vis.gl/react-google-maps';
 import { useGeoLatinaSystem } from '../context/GeoLatinaSystemContext';
 import {
+  isValidGeoCoordinate,
+  sanitizeCoordinate,
+  sanitizeCoordinateList,
+} from '../utils/geoCoordinateGuard';
+import {
   SYS_CONFIG_STORAGE_KEY,
   saveGoogleMapsApiKeyToSysConfig,
   canUserAccessTicConfig,
@@ -103,8 +108,8 @@ export function createDirectionalPolylineOptions(
  * Lee y verifica directamente en `localStorage` (`geolatina_sys_config`) la existencia de `googleMapsApiKey`.
  */
 export function getVerifiedGoogleMapsKeyFromSysConfig(fallbackConfigKey?: string): string {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(SYS_CONFIG_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -112,9 +117,9 @@ export function getVerifiedGoogleMapsKeyFromSysConfig(fallbackConfigKey?: string
           return parsed.googleMapsApiKey.trim();
         }
       }
-    } catch {
-      // Fallback to context config key
     }
+  } catch {
+    // Fallback to context config key
   }
   return (fallbackConfigKey || '').trim();
 }
@@ -184,23 +189,26 @@ const GoogleMapNativeInstanceController: React.FC<{
   // 1.B Detección de Rotación de Pantalla (orientationchange + resize) y ResizeObserver con re-encuadre automático (fitBounds)
   useEffect(() => {
     if (!map || typeof window === 'undefined') return;
+    let orientationTimer: ReturnType<typeof setTimeout> | null = null;
 
     const triggerMapResizeAndRefit = (shouldRefitBounds: boolean = false) => {
       if (typeof google !== 'undefined' && google.maps?.event) {
         google.maps.event.trigger(map, 'resize');
-        if (shouldRefitBounds && routeWaypoints && routeWaypoints.length > 1) {
+        const validWaypoints = sanitizeCoordinateList(routeWaypoints);
+        if (shouldRefitBounds && validWaypoints.length > 1) {
           const bounds = new google.maps.LatLngBounds();
-          routeWaypoints.forEach((pt) => bounds.extend(pt));
+          validWaypoints.forEach((pt) => bounds.extend(pt));
           map.fitBounds(bounds, 48);
-        } else if (shouldRefitBounds && routeWaypoints && routeWaypoints.length === 1) {
-          map.setCenter(routeWaypoints[0]);
+        } else if (shouldRefitBounds && validWaypoints.length === 1) {
+          map.setCenter(validWaypoints[0]);
         }
       }
     };
 
     const handleWindowResize = () => triggerMapResizeAndRefit(false);
     const handleOrientationChange = () => {
-      setTimeout(() => triggerMapResizeAndRefit(true), 120);
+      if (orientationTimer) clearTimeout(orientationTimer);
+      orientationTimer = setTimeout(() => triggerMapResizeAndRefit(true), 120);
     };
 
     const targetNode =
@@ -218,6 +226,7 @@ const GoogleMapNativeInstanceController: React.FC<{
     window.addEventListener('orientationchange', handleOrientationChange);
 
     return () => {
+      if (orientationTimer) clearTimeout(orientationTimer);
       if (observer) {
         observer.disconnect();
       }
@@ -300,14 +309,15 @@ const GoogleMapNativeInstanceController: React.FC<{
       if (cancelled || !map) return;
 
       // PROHIBIDO fallback silencioso a línea recta: solo renderizar si la API devolvió geometría vial real
-      if (routeResult.status !== 'OK' || routeResult.path.length < 2) {
+      const safePath = sanitizeCoordinateList(routeResult.path);
+      if (routeResult.status !== 'OK' || safePath.length < 2) {
         return;
       }
 
       const directionalOptions = createDirectionalPolylineOptions('#FF6D00', 5);
       const poly = new google.maps.Polyline({
         ...directionalOptions,
-        path: routeResult.path,
+        path: safePath,
         map,
       });
       directionalPolylinesRef.current.push(poly);
@@ -315,8 +325,8 @@ const GoogleMapNativeInstanceController: React.FC<{
       if (onRouteStatsComputed) {
         let computedKm =
           routeResult.totalDistanceMeters > 0 ? routeResult.totalDistanceMeters / 1000 : 0;
-        if (computedKm === 0 && geometryLib?.spherical && routeResult.path.length >= 2) {
-          const latLngObjs = routeResult.path.map((p) => new google.maps.LatLng(p.lat, p.lng));
+        if (computedKm === 0 && geometryLib?.spherical && safePath.length >= 2) {
+          const latLngObjs = safePath.map((p) => new google.maps.LatLng(p.lat, p.lng));
           computedKm = geometryLib.spherical.computeLength(latLngObjs) / 1000;
         }
 
@@ -427,22 +437,12 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
             </p>
           </div>
 
-          {isTicAuthorized && (
-            <div className="pt-1 flex justify-center">
-              <button
-                type="button"
-                onClick={openSysConfigModal}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
-              >
-                <Settings className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                <span>Abrir Conexiones TIC</span>
-              </button>
-            </div>
-          )}
         </div>
       </div>
     );
   }
+
+  const safeCenter = useMemo(() => sanitizeCoordinate(center), [center?.lat, center?.lng]);
 
   return (
     <div
@@ -457,8 +457,8 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
           libraries={['geometry', 'places', 'marker', 'routes']}
         >
           <GoogleMap
-            defaultCenter={center}
-            defaultZoom={zoom}
+            defaultCenter={safeCenter}
+            defaultZoom={Number.isFinite(zoom) ? zoom : 14}
             mapId="DEMO_MAP_ID"
             mapTypeId={mapTypeId}
             internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
@@ -468,7 +468,7 @@ export const GoogleMapEngine: React.FC<GoogleMapEngineProps> = ({
             fullscreenControl={false}
             zoomControl={zoomControl}
             onClick={(ev) => {
-              if (onMapClick && ev.detail.latLng) {
+              if (onMapClick && ev.detail.latLng && isValidGeoCoordinate(ev.detail.latLng)) {
                 onMapClick({
                   lat: ev.detail.latLng.lat,
                   lng: ev.detail.latLng.lng,
